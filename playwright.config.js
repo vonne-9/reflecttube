@@ -14,19 +14,12 @@ module.exports = defineConfig({
     {
       name: 'popup',
       testMatch: /popup\.spec\.js|vault\.spec\.js/,
-      use: {
-        // Popup tests open the extension page directly — no YouTube needed
-        ...extensionContext(),
-        headless: false,
-      },
+      use: extensionContext(),
     },
     {
       name: 'content',
       testMatch: 'content.spec.js',
-      use: {
-        ...extensionContext(),
-        headless: false,
-      },
+      use: extensionContext(),
     },
   ],
 });

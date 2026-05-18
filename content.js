@@ -10,9 +10,8 @@
  *   - Delegate modal rendering to ReflectModal
  *   - Delegate persistence to ReflectStorage
  *
- * Trigger conditions (per video, fires once):
- *   - Primary:   watched ≥ 80% of duration AND ≥ 60 s of actual watch time
- *   - Fallback:  video "ended" event (covers short videos and skipped-to-end)
+ * Trigger condition (per video, fires once):
+ *   - video "ended" event
  *
  * Dependencies (loaded before this file by manifest content_scripts order):
  *   storage.js  → ReflectStorage
@@ -20,17 +19,11 @@
  */
 
 const ReflectContent = (() => {
-  // Threshold constants
-  const PERCENT_THRESHOLD  = 0.80;  // 80% of duration
-  const SECONDS_THRESHOLD  = 60;    // 60 s of real watch time
-  const MAX_DELTA          = 2.0;   // ignore jumps > 2 s (scrubs)
-  const VIDEO_POLL_MS      = 600;   // interval to find <video> after navigation
+  const VIDEO_POLL_MS = 600;  // interval to find <video> after navigation
 
   // Per-video state — reset on every navigation
   let _video          = null;
   let _triggered      = false;
-  let _watchedSeconds = 0;
-  let _lastTime       = null;
   let _pollTimer      = null;
   let _currentVideoId = null;
 
@@ -56,8 +49,6 @@ const ReflectContent = (() => {
 
     _currentVideoId = _getVideoId();
     _triggered      = false;
-    _watchedSeconds = 0;
-    _lastTime       = null;
 
     ReflectModal.hide();
     _pollForVideo();
@@ -70,8 +61,7 @@ const ReflectContent = (() => {
       _pollTimer = null;
     }
     if (_video) {
-      _video.removeEventListener('timeupdate', _onTimeUpdate);
-      _video.removeEventListener('ended',      _onEnded);
+      _video.removeEventListener('ended', _onEnded);
       _video = null;
     }
   }
@@ -94,8 +84,7 @@ const ReflectContent = (() => {
         clearInterval(_pollTimer);
         _pollTimer = null;
         _video = candidate;
-        _video.addEventListener('timeupdate', _onTimeUpdate);
-        _video.addEventListener('ended',      _onEnded);
+        _video.addEventListener('ended', _onEnded);
         // DOM attribute used as a cross-world signal for Playwright tests.
         // (window.* is isolated per world; DOM attributes are shared.)
         document.documentElement.setAttribute('data-rt-ready', 'true');
@@ -104,33 +93,6 @@ const ReflectContent = (() => {
   }
 
   // ── Watch-time tracking ─────────────────────────────────────────────────────
-
-  function _onTimeUpdate() {
-    if (_triggered) return;
-
-    const current  = _video.currentTime;
-    const duration = _video.duration;
-
-    if (!duration || isNaN(duration) || duration === Infinity) return;
-
-    // Accumulate only continuous forward playback (ignore scrubs)
-    if (_lastTime !== null) {
-      const delta = current - _lastTime;
-      if (delta > 0 && delta < MAX_DELTA) {
-        _watchedSeconds += delta;
-      }
-    }
-    _lastTime = current;
-
-    const pct = current / duration;
-
-    // Short videos (< ~75 s) rely solely on the "ended" event
-    if (duration < 75) return;
-
-    if (pct >= PERCENT_THRESHOLD && _watchedSeconds >= SECONDS_THRESHOLD) {
-      _trigger();
-    }
-  }
 
   function _onEnded() {
     if (!_triggered) _trigger();
