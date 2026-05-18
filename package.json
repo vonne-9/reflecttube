@@ -1,0 +1,14 @@
+{
+  "name": "reflecttube-tests",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test": "playwright test",
+    "test:popup": "playwright test tests/popup.spec.js",
+    "test:content": "playwright test tests/content.spec.js",
+    "test:headed": "playwright test --headed"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.43.0"
+  }
+}

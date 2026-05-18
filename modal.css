@@ -1,0 +1,172 @@
+/* modal.css — scoped entirely to #reflecttube-* IDs to avoid YouTube style conflicts */
+
+#reflecttube-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  z-index: 2147483646;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  animation: reflecttube-fadein 0.2s ease;
+}
+
+@keyframes reflecttube-fadein {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+#reflecttube-modal {
+  background: #ffffff;
+  border-radius: 12px;
+  padding: 28px 32px;
+  width: 520px;
+  max-width: 92vw;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+  animation: reflecttube-slidein 0.22s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+@keyframes reflecttube-slidein {
+  from { transform: translateY(16px); opacity: 0; }
+  to   { transform: translateY(0);    opacity: 1; }
+}
+
+#reflecttube-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#reflecttube-brand {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #ef4444;
+}
+
+#reflecttube-video-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #111827;
+  line-height: 1.4;
+  border-left: 3px solid #ef4444;
+  padding-left: 10px;
+  max-height: 3.2em;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+#reflecttube-prompt {
+  font-size: 14px;
+  color: #6b7280;
+  background: #f9fafb;
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-style: italic;
+  line-height: 1.5;
+}
+
+#reflecttube-prompt::before {
+  content: '💭 ';
+}
+
+#reflecttube-textarea {
+  width: 100%;
+  min-height: 110px;
+  resize: vertical;
+  border: 1.5px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 12px;
+  font-size: 14px;
+  font-family: inherit;
+  color: #111827;
+  line-height: 1.6;
+  outline: none;
+  transition: border-color 0.15s;
+  box-sizing: border-box;
+}
+
+#reflecttube-textarea:focus {
+  border-color: #ef4444;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.1);
+}
+
+#reflecttube-textarea::placeholder {
+  color: #9ca3af;
+}
+
+#reflecttube-counter {
+  font-size: 12px;
+  color: #9ca3af;
+  text-align: right;
+  margin-top: -8px;
+  transition: color 0.2s;
+}
+
+#reflecttube-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  align-items: center;
+}
+
+/* Base button reset */
+#reflecttube-actions button {
+  border: none;
+  border-radius: 8px;
+  padding: 9px 20px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s, background 0.15s, transform 0.1s;
+  font-family: inherit;
+}
+
+#reflecttube-actions button:active {
+  transform: scale(0.97);
+}
+
+#reflecttube-skip-btn {
+  background: transparent;
+  color: #9ca3af;
+  border: 1.5px solid #e5e7eb !important;
+}
+
+#reflecttube-skip-btn:not(:disabled):hover {
+  background: #f3f4f6;
+  color: #6b7280;
+  border-color: #d1d5db !important;
+}
+
+#reflecttube-skip-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+#reflecttube-submit-btn {
+  background: #ef4444;
+  color: #ffffff;
+}
+
+#reflecttube-submit-btn:not(:disabled):hover {
+  background: #dc2626;
+}
+
+#reflecttube-submit-btn:disabled {
+  background: #fca5a5;
+  cursor: not-allowed;
+}
+
+#reflecttube-hint {
+  font-size: 11px;
+  color: #9ca3af;
+  text-align: center;
+  margin-top: -4px;
+}

@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<!--
+  mock-youtube.html
+  Served by Playwright at https://www.youtube.com/watch?v=reflecttube-test.
+  The page URL stays youtube.com so the extension injects its content scripts.
+
+  Key concerns:
+    1. video.duration must be > 0 and video.readyState >= 1 for the content
+       script's poll to succeed. We achieve this with a canvas/MediaRecorder
+       generated blob — a real video with real native C++ values accessible
+       from the extension's isolated JavaScript world.
+    2. The YouTube title DOM selectors must match what content.js queries.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Test Video — ReflectTube Mock · YouTube</title>
+</head>
+<body>
+
+  <!-- YouTube watch metadata (matches content.js _resolveTitle() selectors) -->
+  <ytd-watch-metadata>
+    <h1 class="ytd-watch-metadata">
+      <yt-formatted-string>Test Video — ReflectTube Mock</yt-formatted-string>
+    </h1>
+  </ytd-watch-metadata>
+
+  <!-- YouTube player container with the main video element -->
+  <div id="movie_player">
+    <video class="html5-main-video" playsinline></video>
+  </div>
+
+  <script>
+    // Generate a real video blob via MediaRecorder so the <video> element
+    // has a genuine non-zero duration that is accessible from any JavaScript
+    // world (including the extension's isolated content-script world).
+    (function () {
+      const video   = document.querySelector('video');
+      const canvas  = document.createElement('canvas');
+      canvas.width  = 2;
+      canvas.height = 2;
+
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, 2, 2);
+
+      const stream   = canvas.captureStream(30); // 30 fps for reliable frame capture
+      const recorder = new MediaRecorder(stream);
+      const chunks   = [];
+
+      recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+
+      recorder.onstop = () => {
+        const blob = new Blob(chunks, { type: recorder.mimeType });
+        const url  = URL.createObjectURL(blob);
+        video.preload = 'metadata';
+        video.src     = url;
+        video.addEventListener('loadedmetadata', () => URL.revokeObjectURL(url), { once: true });
+      };
+
+      // Record 600 ms — enough frames at 30fps for reliable metadata
+      recorder.start();
+      setTimeout(() => recorder.stop(), 600);
+    })();
+  </script>
+
+</body>
+</html>

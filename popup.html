@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ReflectTube</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+
+  <header class="header">
+    <div class="header-brand">
+      <div class="dot"></div>
+      <h1>ReflectTube</h1>
+    </div>
+    <span class="header-count" id="entry-count"></span>
+  </header>
+
+  <!-- Obsidian vault connection bar -->
+  <div class="vault-bar" id="vault-bar">
+    <div class="vault-status" id="vault-status">
+      <span class="vault-icon">📂</span>
+      <span class="vault-label" id="vault-label">No vault connected</span>
+    </div>
+    <button class="btn btn-vault" id="btn-vault">Connect Vault</button>
+  </div>
+
+  <div class="toolbar">
+    <button class="btn btn-primary" id="btn-export" title="Save reflections to Obsidian vault or download as Markdown">
+      ↑ Save to Obsidian
+    </button>
+    <button class="btn btn-danger" id="btn-clear" title="Delete all saved reflections">
+      Clear all
+    </button>
+  </div>
+
+  <!-- Toast notification -->
+  <div class="toast" id="toast"></div>
+
+  <div class="list" id="list"></div>
+
+  <!-- Confirm clear banner (hidden by default) -->
+  <div class="confirm-banner" id="confirm-banner" style="display:none">
+    <span>Delete all reflections? This cannot be undone.</span>
+    <button class="confirm-yes" id="confirm-yes">Delete</button>
+    <button class="confirm-no"  id="confirm-no">Cancel</button>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

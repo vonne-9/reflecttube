@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "ReflectTube",
+  "version": "1.0.0",
+  "description": "Encourages active thinking by prompting reflections after YouTube videos.",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://www.youtube.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.youtube.com/*"],
+      "js": ["storage.js", "modal.js", "content.js"],
+      "css": ["modal.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ReflectTube — Your Reflections"
+  }
+}
