@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<!--
+  mock-instagram.html
+  Served by Playwright at https://www.instagram.com/reels/testreelid123/.
+  The page URL stays instagram.com so the extension injects its content scripts.
+
+  Key concerns:
+    1. video.duration must be > 0 and video.readyState >= 1 for the content
+       script's poll to succeed.
+    2. The video has loop attribute set — content.js must remove it so ended fires.
+    3. og:title meta tag must be present for _resolveTitle() to pick up.
+    4. Video must be visible (width/height > 50px) for the size-based selector.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta property="og:title" content="Test Instagram Reel" />
+  <title>Test Instagram Reel • Instagram</title>
+</head>
+<body>
+
+  <!-- Visible reel container (width/height > 50px required by content.js selector) -->
+  <div style="display:flex;align-items:center;justify-content:center;width:100vw;height:100vh;background:#000;">
+    <video loop playsinline style="width:400px;height:700px;"></video>
+  </div>
+
+  <script>
+    (function () {
+      const video   = document.querySelector('video');
+      const canvas  = document.createElement('canvas');
+      canvas.width  = 2;
+      canvas.height = 2;
+
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#e1306c';
+      ctx.fillRect(0, 0, 2, 2);
+
+      const stream   = canvas.captureStream(30);
+      const recorder = new MediaRecorder(stream);
+      const chunks   = [];
+
+      recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+
+      recorder.onstop = () => {
+        const blob = new Blob(chunks, { type: recorder.mimeType });
+        const url  = URL.createObjectURL(blob);
+        video.preload = 'metadata';
+        video.src     = url;
+        video.addEventListener('loadedmetadata', () => URL.revokeObjectURL(url), { once: true });
+      };
+
+      recorder.start();
+      setTimeout(() => recorder.stop(), 600);
+    })();
+  </script>
+
+</body>
+</html>

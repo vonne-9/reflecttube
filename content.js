@@ -3,10 +3,10 @@
  * Main orchestration layer for ReflectTube.
  *
  * Responsibilities:
- *   - Detect YouTube watch pages
- *   - Attach to the <video> element and track real watch time
- *   - Trigger the reflection modal at the right moment
- *   - Handle YouTube SPA navigation (URL changes without full reloads)
+ *   - Detect YouTube watch pages and Instagram Reels
+ *   - Attach to the <video> element
+ *   - Trigger the reflection modal when the video ends
+ *   - Handle SPA navigation (URL changes without full reloads)
  *   - Delegate modal rendering to ReflectModal
  *   - Delegate persistence to ReflectStorage
  *
@@ -23,34 +23,60 @@ const ReflectContent = (() => {
 
   // Per-video state — reset on every navigation
   let _video          = null;
-  let _triggered      = false;
+  let _triggered      = false; // true once modal has fired for _currentVideoId
+  let _modalOpen      = false; // true while modal is visible (cleared by handlers)
+  let _triggeredId    = null;  // videoId that opened the current modal
   let _pollTimer      = null;
   let _currentVideoId = null;
+
+  // ── Site detection ──────────────────────────────────────────────────────────
+
+  function _getSite() {
+    const h = location.hostname;
+    if (h === 'www.youtube.com'   || h === 'youtube.com')   return 'youtube';
+    if (h === 'www.instagram.com' || h === 'instagram.com') return 'instagram';
+    return null;
+  }
 
   // ── Navigation detection ────────────────────────────────────────────────────
 
   function _getVideoId() {
-    const params = new URLSearchParams(location.search);
-    return params.get('v') || null;
+    if (_getSite() === 'youtube') {
+      return new URLSearchParams(location.search).get('v') || null;
+    }
+    if (_getSite() === 'instagram') {
+      const m = location.pathname.match(/^\/(reels?|p)\/([^/]+)/);
+      return m ? m[2] : null;
+    }
+    return null;
   }
 
   function _isWatchPage() {
-    return location.pathname === '/watch' && Boolean(_getVideoId());
+    const site = _getSite();
+    if (site === 'youtube')   return location.pathname === '/watch' && Boolean(_getVideoId());
+    if (site === 'instagram') return /^\/(reels?|p)\/[^/]/.test(location.pathname);
+    return false;
   }
 
-  /**
-   * Called whenever the effective page changes.
-   * Tears down previous video listeners and re-initialises for the new page.
-   */
   function _onNavigation() {
+    const keepModal = _modalOpen;
     _teardown();
 
-    if (!_isWatchPage()) return;
+    if (!_isWatchPage()) {
+      ReflectModal.hide();
+      _triggered = false; _modalOpen = false; _triggeredId = null;
+      return;
+    }
 
     _currentVideoId = _getVideoId();
-    _triggered      = false;
 
-    ReflectModal.hide();
+    if (!keepModal) {
+      // Normal navigation with no open modal — reset everything
+      _triggered = false; _modalOpen = false; _triggeredId = null;
+      ReflectModal.hide();
+    }
+    // keepModal=true: Instagram auto-advanced while modal is open.
+    // Keep modal visible; handlers will reset state when user dismisses.
     _pollForVideo();
   }
 
@@ -68,28 +94,43 @@ const ReflectContent = (() => {
 
   // ── Video attachment ────────────────────────────────────────────────────────
 
-  /**
-   * Polls until a <video> element with a known duration is found, then attaches.
-   * YouTube loads the video asynchronously, so we can't rely on it being present
-   * immediately after navigation.
-   */
   function _pollForVideo() {
     _pollTimer = setInterval(() => {
-      // YouTube main player uses this class; fall back to any <video>
-      const candidate =
-        document.querySelector('video.html5-main-video') ||
-        document.querySelector('video');
+      let candidate;
+      if (_getSite() === 'youtube') {
+        candidate =
+          document.querySelector('video.html5-main-video') ||
+          document.querySelector('video');
+      } else {
+        // Prefer largest visible video; fall back to any video with a src
+        // (getBoundingClientRect can return 0 inside CSS transforms/portals)
+        candidate =
+          Array.from(document.querySelectorAll('video')).find((v) => {
+            const r = v.getBoundingClientRect();
+            return r.width > 50 && r.height > 50;
+          }) ||
+          Array.from(document.querySelectorAll('video')).find((v) => v.src || v.currentSrc) ||
+          document.querySelector('video');
+      }
 
       if (candidate && candidate.readyState >= 1 && candidate.duration > 0) {
         clearInterval(_pollTimer);
         _pollTimer = null;
         _video = candidate;
+        _disableLoop(_video);
         _video.addEventListener('ended', _onEnded);
         // DOM attribute used as a cross-world signal for Playwright tests.
         // (window.* is isolated per world; DOM attributes are shared.)
         document.documentElement.setAttribute('data-rt-ready', 'true');
       }
     }, VIDEO_POLL_MS);
+  }
+
+  // Remove loop and watch for Instagram's React re-adding it
+  function _disableLoop(video) {
+    video.loop = false;
+    new MutationObserver(() => { if (video.loop) video.loop = false; })
+      .observe(video, { attributes: true, attributeFilter: ['loop'] });
   }
 
   // ── Watch-time tracking ─────────────────────────────────────────────────────
@@ -102,7 +143,9 @@ const ReflectContent = (() => {
 
   function _trigger() {
     if (_triggered) return;
-    _triggered = true;
+    _triggered   = true;
+    _modalOpen   = true;
+    _triggeredId = _currentVideoId;
 
     // Pause playback while the modal is open so the next video doesn't autoplay
     if (_video && !_video.paused) {
@@ -129,7 +172,7 @@ const ReflectContent = (() => {
     } catch (err) {
       console.error('[ReflectTube] Failed to save reflection:', err);
     }
-    _resumeVideo();
+    _afterModal();
   }
 
   async function _handleSkip(title, url) {
@@ -138,6 +181,18 @@ const ReflectContent = (() => {
       await ReflectStorage.save(entry);
     } catch (err) {
       console.error('[ReflectTube] Failed to save skip entry:', err);
+    }
+    _afterModal();
+  }
+
+  function _afterModal() {
+    _modalOpen = false;
+    // Reset _triggered only if we've already navigated to a new video
+    // (Instagram auto-advanced while modal was open).
+    // If same video: keep _triggered=true so the same video can't re-trigger.
+    if (_currentVideoId !== _triggeredId) {
+      _triggered   = false;
+      _triggeredId = null;
     }
     _resumeVideo();
   }
@@ -163,24 +218,30 @@ const ReflectContent = (() => {
     };
   }
 
-  /**
-   * Try several YouTube DOM selectors to get the video title, falling back to
-   * the document title (which YouTube keeps in sync with the player title).
-   */
   function _resolveTitle() {
-    const selectors = [
-      'h1.ytd-watch-metadata yt-formatted-string',
-      'ytd-watch-metadata h1 yt-formatted-string',
-      'h1.ytd-video-primary-info-renderer yt-formatted-string',
-      '#above-the-fold #title h1',
-      'h1.title.style-scope.ytd-video-primary-info-renderer',
-    ];
-    for (const sel of selectors) {
-      const el = document.querySelector(sel);
-      if (el && el.textContent.trim()) return el.textContent.trim();
+    if (_getSite() === 'youtube') {
+      const selectors = [
+        'h1.ytd-watch-metadata yt-formatted-string',
+        'ytd-watch-metadata h1 yt-formatted-string',
+        'h1.ytd-video-primary-info-renderer yt-formatted-string',
+        '#above-the-fold #title h1',
+        'h1.title.style-scope.ytd-video-primary-info-renderer',
+      ];
+      for (const sel of selectors) {
+        const el = document.querySelector(sel);
+        if (el && el.textContent.trim()) return el.textContent.trim();
+      }
+      // document.title is "Video Name - YouTube"
+      return document.title.replace(/\s*-\s*YouTube\s*$/, '').trim() || 'Unknown Video';
     }
-    // document.title is "Video Name - YouTube"
-    return document.title.replace(/\s*-\s*YouTube\s*$/, '').trim() || 'Unknown Video';
+
+    if (_getSite() === 'instagram') {
+      const og = document.querySelector('meta[property="og:title"]');
+      if (og && og.getAttribute('content')) return og.getAttribute('content');
+      return document.title.replace(/\s*[•·]\s*Instagram\s*$/, '').trim() || 'Instagram Reel';
+    }
+
+    return document.title || 'Unknown Video';
   }
 
   function _uuid() {
@@ -201,8 +262,7 @@ const ReflectContent = (() => {
     // YouTube fires this on every SPA navigation (most reliable)
     document.addEventListener('yt-navigate-finish', _onNavigation);
 
-    // Secondary: watch for title changes as a fallback SPA signal.
-    // The <title> element is updated on every YouTube page transition.
+    // Title change — reliable SPA signal for both YouTube and Instagram
     const titleEl = document.querySelector('title');
     if (titleEl) {
       new MutationObserver(_onNavigation).observe(titleEl, {
@@ -211,6 +271,16 @@ const ReflectContent = (() => {
         subtree: true,
       });
     }
+
+    // popstate — browser back/forward navigation
+    window.addEventListener('popstate', _onNavigation);
+
+    // Instagram navigates between reels via history.pushState (not popstate).
+    // Wrap both pushState and replaceState so we catch every URL change.
+    const _origPush    = history.pushState.bind(history);
+    const _origReplace = history.replaceState.bind(history);
+    history.pushState    = (...a) => { _origPush(...a);    _onNavigation(); };
+    history.replaceState = (...a) => { _origReplace(...a); _onNavigation(); };
 
     // Bootstrap for the initial page load
     _onNavigation();

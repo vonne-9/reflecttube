@@ -20,6 +20,9 @@ const { launchWithExtension, clearStorage, readStorage } = require('./helpers');
 const MOCK_URL       = 'https://www.youtube.com/watch?v=reflecttube-test';
 const MOCK_HTML_PATH = path.join(__dirname, 'mock-youtube.html');
 
+const MOCK_IG_URL       = 'https://www.instagram.com/reels/testreelid123/';
+const MOCK_IG_HTML_PATH = path.join(__dirname, 'mock-instagram.html');
+
 let context, extensionId;
 
 test.beforeAll(async () => {
@@ -85,6 +88,30 @@ async function fireVideoEnded(page) {
 /** Wait for the ReflectTube modal overlay to appear. */
 async function waitForModal(page, timeout = 4000) {
   await page.waitForSelector('#reflecttube-overlay', { timeout });
+}
+
+async function gotoMockReel(context) {
+  const page = await context.newPage();
+
+  const ABORT_TYPES = new Set(['stylesheet', 'script', 'image', 'font', 'xhr', 'fetch', 'websocket', 'eventsource']);
+  await page.route('https://www.instagram.com/**', (route) => {
+    const type = route.request().resourceType();
+    if (type === 'document') {
+      route.fulfill({
+        path: MOCK_IG_HTML_PATH,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      });
+    } else if (ABORT_TYPES.has(type)) {
+      route.abort();
+    } else {
+      route.continue();
+    }
+  });
+
+  await page.goto(MOCK_IG_URL, { waitUntil: 'domcontentloaded', timeout: 15_000 });
+  await page.waitForSelector('[data-rt-ready]', { timeout: 10_000 });
+
+  return page;
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
@@ -210,5 +237,49 @@ test('modal shows a random prompt from the prompts list', async () => {
 
   const promptText = await page.locator('#reflecttube-prompt').textContent();
   expect(promptText.trim().length).toBeGreaterThan(10);
+  await page.close();
+});
+
+// ── Instagram Reels ───────────────────────────────────────────────────────────
+
+test('instagram: modal appears after reel ends', async () => {
+  const page = await gotoMockReel(context);
+  await fireVideoEnded(page);
+  await waitForModal(page);
+
+  await expect(page.locator('#reflecttube-overlay')).toBeVisible();
+  await page.close();
+});
+
+test('instagram: loop attribute is removed so ended can fire', async () => {
+  const page = await gotoMockReel(context);
+
+  const hasLoop = await page.evaluate(() => document.querySelector('video').loop);
+  expect(hasLoop).toBe(false);
+  await page.close();
+});
+
+test('instagram: title resolved from og:title meta tag', async () => {
+  const page = await gotoMockReel(context);
+  await fireVideoEnded(page);
+  await waitForModal(page);
+
+  await expect(page.locator('#reflecttube-video-title')).toHaveText('Test Instagram Reel');
+  await page.close();
+});
+
+test('instagram: submitting saves entry with instagram.com url', async () => {
+  const page = await gotoMockReel(context);
+  await fireVideoEnded(page);
+  await waitForModal(page);
+
+  await page.fill('#reflecttube-textarea', 'This Instagram reel taught me something interesting today.');
+  await page.click('#reflecttube-submit-btn');
+  await expect(page.locator('#reflecttube-overlay')).toBeHidden({ timeout: 3000 });
+
+  const entries = await readStorage(context);
+  expect(entries).toHaveLength(1);
+  expect(entries[0].video_url).toContain('instagram.com');
+  expect(entries[0].skipped).toBe(false);
   await page.close();
 });
