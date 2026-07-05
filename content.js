@@ -28,6 +28,7 @@ const ReflectContent = (() => {
   let _triggeredId    = null;  // videoId that opened the current modal
   let _pollTimer      = null;
   let _currentVideoId = null;
+  let _capturePromise = null; // ReflectCapture result for the triggering video
 
   // ── Site detection ──────────────────────────────────────────────────────────
 
@@ -147,6 +148,9 @@ const ReflectContent = (() => {
     _modalOpen   = true;
     _triggeredId = _currentVideoId;
 
+    // Start capturing transcript/metadata now; awaited (with timeout) at save
+    _capturePromise = ReflectCapture.capture();
+
     // Pause playback while the modal is open so the next video doesn't autoplay
     if (_video && !_video.paused) {
       _video.pause();
@@ -166,7 +170,8 @@ const ReflectContent = (() => {
   // ── Event handlers ──────────────────────────────────────────────────────────
 
   async function _handleSubmit(text, title, url) {
-    const entry = _buildEntry({ title, url, text, skipped: false });
+    const captured = await _withTimeout(_capturePromise, 4000);
+    const entry = _buildEntry({ title, url, text, skipped: false, captured });
     try {
       await ReflectStorage.save(entry);
     } catch (err) {
@@ -176,13 +181,23 @@ const ReflectContent = (() => {
   }
 
   async function _handleSkip(title, url) {
-    const entry = _buildEntry({ title, url, text: null, skipped: true });
+    const captured = await _withTimeout(_capturePromise, 4000);
+    const entry = _buildEntry({ title, url, text: null, skipped: true, captured });
     try {
       await ReflectStorage.save(entry);
     } catch (err) {
       console.error('[ReflectTube] Failed to save skip entry:', err);
     }
     _afterModal();
+  }
+
+  /** Resolve with the promise's value, or null after ms — saving never blocks on capture. */
+  function _withTimeout(promise, ms) {
+    if (!promise) return Promise.resolve(null);
+    return Promise.race([
+      promise.catch(() => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), ms)),
+    ]);
   }
 
   function _afterModal() {
@@ -207,7 +222,8 @@ const ReflectContent = (() => {
 
   // ── Helpers ─────────────────────────────────────────────────────────────────
 
-  function _buildEntry({ title, url, text, skipped }) {
+  function _buildEntry({ title, url, text, skipped, captured }) {
+    const c = captured || {};
     return {
       id:              _uuid(),
       video_url:       url,
@@ -215,6 +231,11 @@ const ReflectContent = (() => {
       watched_at:      new Date().toISOString(),
       reflection_text: text,
       skipped,
+      site:            c.site || _getSite(),
+      channel:         c.channel     != null ? c.channel     : null,
+      description:     c.description != null ? c.description : null,
+      transcript:      c.transcript  != null ? c.transcript  : null,
+      exported:        false,
     };
   }
 

@@ -90,6 +90,46 @@ async function waitForModal(page, timeout = 4000) {
   await page.waitForSelector('#reflecttube-overlay', { timeout });
 }
 
+/**
+ * Like gotoMockVideo, but also serves the mock HTML to same-origin fetch()es
+ * of the watch URL (capture.js re-fetches location.href) and serves a mock
+ * json3 transcript for /api/timedtext requests.
+ */
+async function gotoMockVideoWithCapture(context) {
+  const page = await context.newPage();
+
+  const ABORT_TYPES = new Set(['stylesheet', 'script', 'image', 'font', 'xhr', 'fetch', 'websocket', 'eventsource']);
+  await page.route('https://www.youtube.com/**', (route) => {
+    const req  = route.request();
+    const url  = req.url();
+    const type = req.resourceType();
+
+    if (url.includes('/api/timedtext')) {
+      return route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({
+          events: [
+            { segs: [{ utf8: 'Hello ' }, { utf8: 'world.' }] },
+            { segs: [{ utf8: ' This is a mock transcript.' }] },
+          ],
+        }),
+      });
+    }
+    if (type === 'document' || (type === 'fetch' && url.includes('/watch'))) {
+      return route.fulfill({
+        path: MOCK_HTML_PATH,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      });
+    }
+    if (ABORT_TYPES.has(type)) return route.abort();
+    return route.continue();
+  });
+
+  await page.goto(MOCK_URL, { waitUntil: 'domcontentloaded', timeout: 15_000 });
+  await page.waitForSelector('[data-rt-ready]', { timeout: 10_000 });
+  return page;
+}
+
 async function gotoMockReel(context) {
   const page = await context.newPage();
 
@@ -237,6 +277,43 @@ test('modal shows a random prompt from the prompts list', async () => {
 
   const promptText = await page.locator('#reflecttube-prompt').textContent();
   expect(promptText.trim().length).toBeGreaterThan(10);
+  await page.close();
+});
+
+test('entry includes transcript, channel, and description from capture', async () => {
+  const page = await gotoMockVideoWithCapture(context);
+  await fireVideoEnded(page);
+  await waitForModal(page);
+
+  await page.fill('#reflecttube-textarea', 'Capturing transcripts makes the wiki so much richer.');
+  await page.click('#reflecttube-submit-btn');
+  await expect(page.locator('#reflecttube-overlay')).toBeHidden({ timeout: 6000 });
+
+  const entries = await readStorage(context);
+  expect(entries).toHaveLength(1);
+  expect(entries[0].site).toBe('youtube');
+  expect(entries[0].channel).toBe('Mock Channel');
+  expect(entries[0].description).toBe('A mock video description for testing.');
+  expect(entries[0].transcript).toBe('Hello world. This is a mock transcript.');
+  expect(entries[0].exported).toBe(false);
+  await page.close();
+});
+
+test('entry saves with null transcript when capture fetch fails', async () => {
+  // gotoMockVideo aborts all fetch()es — capture must fail gracefully
+  const page = await gotoMockVideo(context);
+  await fireVideoEnded(page);
+  await waitForModal(page);
+
+  await page.fill('#reflecttube-textarea', 'Saving must never depend on transcript capture.');
+  await page.click('#reflecttube-submit-btn');
+  await expect(page.locator('#reflecttube-overlay')).toBeHidden({ timeout: 8000 });
+
+  const entries = await readStorage(context);
+  expect(entries).toHaveLength(1);
+  expect(entries[0].transcript).toBeNull();
+  expect(entries[0].site).toBe('youtube');
+  expect(entries[0].exported).toBe(false);
   await page.close();
 });
 
