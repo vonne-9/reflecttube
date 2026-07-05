@@ -13,7 +13,7 @@ module.exports = defineConfig({
   projects: [
     {
       name: 'popup',
-      testMatch: /popup\.spec\.js|vault\.spec\.js/,
+      testMatch: /popup\.spec\.js|vault\.spec\.js|wiki\.spec\.js/,
       use: extensionContext(),
     },
     {
