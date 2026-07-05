@@ -27,8 +27,8 @@ itself; ingestion happens when the user runs Claude Code inside the vault.
 
 ```
 content.js  ──capture──▶  chrome.storage.local  ──popup sync──▶  Obsidian vault
-(reflection +             (entries with                          ├── CLAUDE.md      (schema, written once)
- transcript +              exported flag)                        ├── sources/       (extension-owned, immutable to LLM)
+(reflection +             (entries + popup-owned                 ├── CLAUDE.md      (schema, written once)
+ transcript +              exported-ids key)                     ├── sources/       (extension-owned, immutable to LLM)
  metadata)                                                       │   └── YYYY-MM-DD-<slug>.md
                                                                  └── wiki/          (LLM-owned)
                                                                      ├── index.md   (stub scaffolded)
@@ -78,7 +78,6 @@ entries keep working):
   channel: string | null,
   description: string | null,   // video description / IG caption
   transcript: string | null,    // plain text, null when unavailable
-  exported: false,              // set true after successful vault write
 }
 ```
 
@@ -135,14 +134,18 @@ watched: <ISO timestamp>
 2. Scaffold if needed (first sync): create `sources/` and `wiki/` directories;
    write `CLAUDE.md`, `wiki/index.md`, `wiki/log.md` **only if the file does
    not already exist** — never overwrite user- or LLM-owned files.
-3. For each entry with `exported !== true`, in `watched_at` order: build the
-   Markdown, write the file, then set `exported: true` in storage.
+3. For each entry whose id is not in the `reflecttube_exported_ids` storage
+   key, in `watched_at` order: build the Markdown, write the file, then append
+   the entry's id to `reflecttube_exported_ids`.
 4. Toast a summary: "Synced N sources to wiki".
 
-- Writes are idempotent by filename; a failure mid-sync leaves remaining
-  entries `exported: false`, retried on the next sync.
-- The `exported` flag is persisted per-entry immediately after each successful
-  write (not batched at the end), so a crash can at worst re-write one file.
+- Exported-state lives in its own key (`reflecttube_exported_ids`, an array of
+  entry ids) with the popup as sole writer, so the popup never rewrites the
+  reflections array and cannot race the content script's appends.
+- Writes are idempotent by filename; a failure mid-sync leaves the remaining
+  entries' ids out of the exported set, retried on the next sync.
+- Each id is persisted immediately after its successful write (not batched at
+  the end), so a crash can at worst re-write one file.
 - The existing "ReflectTube Notes.md" aggregate export and its button remain
   unchanged — different purpose (human-readable digest vs. LLM source corpus).
 
@@ -178,7 +181,7 @@ one-line description of their purpose.
 | --- | --- |
 | No transcript available / scrape breaks | Entry saved without `transcript`; export proceeds with sections omitted. |
 | Vault permission revoked | Auto-sync skipped + toast; manual button re-requests permission. |
-| Write fails mid-sync | Unwritten entries stay `exported: false`; next sync retries. Toast with error. |
+| Write fails mid-sync | Unwritten entries stay out of the exported-ids set; next sync retries. Toast with error. |
 | Filename collision | Numeric suffix. |
 | Scaffold files already exist | Never overwritten. |
 
@@ -202,5 +205,5 @@ one-line description of their purpose.
 - Timestamps in transcripts; per-segment citations.
 - Watching the vault for wiki changes / displaying wiki pages in the popup.
 - Backfilling transcripts for entries saved before this feature. (Those
-  entries *do* export on first sync — `exported !== true` matches them — but
-  only with reflection + metadata, since no transcript was captured.)
+  entries *do* export on first sync — their ids aren't in the exported set —
+  but only with reflection + metadata, since no transcript was captured.)

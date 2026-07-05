@@ -236,7 +236,6 @@ const ReflectContent = (() => {
       channel:         c.channel     != null ? c.channel     : null,
       description:     c.description != null ? c.description : null,
       transcript:      c.transcript  != null ? c.transcript  : null,
-      exported:        false,
     };
   }
 

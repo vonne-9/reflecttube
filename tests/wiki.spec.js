@@ -29,6 +29,7 @@ test.afterAll(async () => {
 
 test.beforeEach(async () => {
   await clearStorage(context);
+  await seedExportedIds(context, []); // clearStorage only clears the reflections key
 });
 
 /** Entry with the new capture fields, pending export by default. */
@@ -38,9 +39,18 @@ function makeWikiEntry(overrides = {}) {
     channel:     'Mock Channel',
     description: 'A mock description.',
     transcript:  'A mock transcript of the whole video.',
-    exported:    false,
     ...overrides,
   });
+}
+
+/** Seed the popup-owned exported-ids key via the service worker. */
+async function seedExportedIds(context, ids) {
+  const sw = context.serviceWorkers()[0];
+  await sw.evaluate(
+    (ids) => new Promise((res) =>
+      chrome.storage.local.set({ reflecttube_exported_ids: ids }, res)),
+    ids
+  );
 }
 
 // ── Unit tests: pure functions via the popup page ────────────────────────────
@@ -209,31 +219,25 @@ test('syncSources: writes source files, scaffolds wiki, marks exported', async (
   await seedStorage(context, [e1, e2]);
 
   const page = await openPopupWithFsMock(context, extensionId);
-  const count = await page.evaluate(async () => {
+  const { count, marked } = await page.evaluate(async () => {
     const handle  = await window.__testVaultDB.load();
     const entries = await new Promise((res) =>
       chrome.storage.local.get(['reflecttube_reflections'], (r) => res(r.reflecttube_reflections || [])));
-    return ReflectWiki.syncSources(handle, entries.filter((e) => e.exported !== true),
-      async (id) => {
-        const all = await new Promise((res) =>
-          chrome.storage.local.get(['reflecttube_reflections'], (r) => res(r.reflecttube_reflections || [])));
-        const entry = all.find((e) => e.id === id);
-        if (entry) entry.exported = true;
-        await new Promise((res) => chrome.storage.local.set({ reflecttube_reflections: all }, res));
-      });
+    const marked = [];
+    const count  = await ReflectWiki.syncSources(handle, entries,
+      async (id) => { marked.push(id); });
+    return { count, marked };
   });
 
   expect(count).toBe(2);
+  expect(marked).toHaveLength(2);
+  expect(marked).toEqual(expect.arrayContaining([e1.id, e2.id]));
   const fs = await readFs(page);
   expect(fs['CLAUDE.md']).toContain('ReflectTube Wiki — Schema');
   expect(fs['wiki/index.md']).toContain('# Wiki Index');
   expect(fs['wiki/log.md']).toContain('# Wiki Log');
   expect(fs['sources/2026-07-01-first-video.md']).toContain('First Video');
   expect(fs['sources/2026-07-02-second-video.md']).toContain('_Skipped — no reflection written._');
-
-  const { readStorage } = require('./helpers');
-  const stored = await readStorage(context);
-  expect(stored.every((e) => e.exported === true)).toBe(true);
   await page.close();
 });
 
@@ -297,9 +301,8 @@ test('syncSources: retrying the same entry overwrites its file, no duplicate', a
 // ── Popup integration ────────────────────────────────────────────────────────
 
 test('popup auto-syncs pending sources on open when permission granted', async () => {
-  await seedStorage(context, [
-    makeWikiEntry({ video_title: 'Auto Synced', watched_at: '2026-07-05T10:00:00Z' }),
-  ]);
+  const entry = makeWikiEntry({ video_title: 'Auto Synced', watched_at: '2026-07-05T10:00:00Z' });
+  await seedStorage(context, [entry]);
 
   const page = await openPopupWithFsMock(context, extensionId);
   await expect(page.locator('.toast')).toContainText('Synced 1 source');
@@ -308,9 +311,10 @@ test('popup auto-syncs pending sources on open when permission granted', async (
   expect(fs['sources/2026-07-05-auto-synced.md']).toContain('Auto Synced');
   expect(fs['CLAUDE.md']).toContain('ReflectTube Wiki — Schema');
 
-  const { readStorage } = require('./helpers');
-  const stored = await readStorage(context);
-  expect(stored[0].exported).toBe(true);
+  const exportedIds = await page.evaluate(() =>
+    new Promise((res) =>
+      chrome.storage.local.get(['reflecttube_exported_ids'], (r) => res(r.reflecttube_exported_ids || []))));
+  expect(exportedIds).toContain(entry.id);
 
   await expect(page.locator('#wiki-pending')).toHaveText('Wiki up to date');
   await page.close();
@@ -330,10 +334,10 @@ test('popup skips auto-sync silently when permission not granted', async () => {
 });
 
 test('Sync to wiki button syncs and reports; second click says nothing to sync', async () => {
-  await seedStorage(context, [
-    makeWikiEntry({ video_title: 'Manual One', watched_at: '2026-07-06T10:00:00Z', exported: true }),
-    makeWikiEntry({ video_title: 'Manual Two', watched_at: '2026-07-07T10:00:00Z' }),
-  ]);
+  const manualOne = makeWikiEntry({ video_title: 'Manual One', watched_at: '2026-07-06T10:00:00Z' });
+  const manualTwo = makeWikiEntry({ video_title: 'Manual Two', watched_at: '2026-07-07T10:00:00Z' });
+  await seedStorage(context, [manualOne, manualTwo]);
+  await seedExportedIds(context, [manualOne.id]); // Manual One is already exported
 
   const page = await openPopupWithFsMock(context, extensionId);
   // Auto-sync already ran for the pending entry on open; wait for it
@@ -344,7 +348,7 @@ test('Sync to wiki button syncs and reports; second click says nothing to sync',
 
   const fs = await readFs(page);
   const sourceFiles = Object.keys(fs).filter((k) => k.startsWith('sources/'));
-  // Only the pending entry was written; the exported:true one was not re-exported
+  // Only the pending entry was written; the already-exported one was not re-exported
   expect(sourceFiles).toEqual(['sources/2026-07-07-manual-two.md']);
   await page.close();
 });

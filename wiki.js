@@ -184,8 +184,8 @@ _Append-only record of wiki operations. One entry per operation, formatted:
    * Write every pending entry into <vault>/sources/, oldest first.
    * Calls markExported(entry.id) after each successful write, so a failure
    * mid-sync leaves the remainder pending for the next run.
-   * Already-exported entries are filtered out defensively; callers normally
-   * pre-filter.
+   * Contract: the caller passes only pending (not-yet-exported) entries —
+   * exported-state bookkeeping lives entirely with the caller.
    * Returns the number of files written. On a mid-loop failure the thrown
    * error carries `err.written` — the number of entries already durably
    * synced this run.
@@ -193,8 +193,7 @@ _Append-only record of wiki operations. One entry per operation, formatted:
   async function syncSources(dirHandle, pendingEntries, markExported) {
     await ensureScaffold(dirHandle);
     const sourcesDir = await dirHandle.getDirectoryHandle('sources', { create: true });
-    const pending = pendingEntries.filter((e) => e.exported !== true);
-    const sorted = [...pending].sort((a, b) =>
+    const sorted = [...pendingEntries].sort((a, b) =>
       String(a.watched_at || '') < String(b.watched_at || '') ? -1 : 1
     );
 
