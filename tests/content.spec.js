@@ -341,7 +341,7 @@ test('instagram: title resolved from og:title meta tag', async () => {
   await fireVideoEnded(page);
   await waitForModal(page);
 
-  await expect(page.locator('#reflecttube-video-title')).toHaveText('Test Instagram Reel');
+  await expect(page.locator('#reflecttube-video-title')).toHaveText('testuser on Instagram: Test Instagram Reel');
   await page.close();
 });
 
@@ -358,5 +358,23 @@ test('instagram: submitting saves entry with instagram.com url', async () => {
   expect(entries).toHaveLength(1);
   expect(entries[0].video_url).toContain('instagram.com');
   expect(entries[0].skipped).toBe(false);
+  await page.close();
+});
+
+test('instagram: entry includes caption description and channel', async () => {
+  const page = await gotoMockReel(context);
+  await fireVideoEnded(page);
+  await waitForModal(page);
+
+  await page.fill('#reflecttube-textarea', 'Instagram captions become wiki source material now.');
+  await page.click('#reflecttube-submit-btn');
+  await expect(page.locator('#reflecttube-overlay')).toBeHidden({ timeout: 6000 });
+
+  const entries = await readStorage(context);
+  expect(entries).toHaveLength(1);
+  expect(entries[0].site).toBe('instagram');
+  expect(entries[0].description).toBe('A test reel caption about mindful watching.');
+  expect(entries[0].channel).toBe('testuser');
+  expect(entries[0].transcript).toBeNull();
   await page.close();
 });
