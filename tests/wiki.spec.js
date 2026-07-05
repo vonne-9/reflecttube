@@ -63,9 +63,9 @@ test('buildSourceMarkdown: frontmatter and all sections', async () => {
   );
 
   expect(md).toContain('type: reflecttube-source');
-  expect(md).toContain('id: abc-123');
+  expect(md).toContain('id: "abc-123"');
   expect(md).toContain('title: "Deep \\"Work\\" Explained"');
-  expect(md).toContain('url: https://www.youtube.com/watch?v=x1');
+  expect(md).toContain('url: "https://www.youtube.com/watch?v=x1"');
   expect(md).toContain('site: youtube');
   expect(md).toContain('channel: "Cal Channel"');
   expect(md).toContain('watched: 2026-07-01T10:00:00.000Z');
@@ -100,6 +100,30 @@ test('buildSourceMarkdown: skipped entry and absent sections', async () => {
   expect(md).not.toContain('## Video Description');
   expect(md).not.toContain('## Transcript');
   expect(md).not.toContain('channel:');
+  await page.close();
+});
+
+test('buildSourceMarkdown: newlines in title are flattened', async () => {
+  const page = await openPopup(context, extensionId);
+  const md = await page.evaluate(() =>
+    ReflectWiki.buildSourceMarkdown({
+      id: 'ghi-789',
+      video_title: 'Line one\nLine two',
+      video_url: 'https://www.youtube.com/watch?v=x3',
+      site: 'instagram',
+      channel: null,
+      watched_at: '2026-07-03T10:00:00.000Z',
+      reflection_text: 'A reflection.',
+      skipped: false,
+      description: null,
+      transcript: null,
+    })
+  );
+
+  expect(md).toContain('title: "Line one Line two"');
+  expect(md).toContain('# Line one Line two');
+  // Exactly one H1 — the heading must not be split across lines by the newline.
+  expect(md.split('\n').filter((l) => l.startsWith('# ')).length).toBe(1);
   await page.close();
 });
 

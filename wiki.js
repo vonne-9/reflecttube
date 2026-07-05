@@ -41,7 +41,7 @@ When the user says "ingest" (or "ingest new sources"):
       (wiki/entities/ — channels, people, products) that the video touches.
       Link with [[wikilinks]]. Note where new claims contradict existing pages.
    d. Update wiki/index.md with any new pages.
-   e. Append to wiki/log.md: ## [YYYY-MM-DD] ingest | <video title>
+   e. Append to wiki/log.md: ## [YYYY-MM-DD] ingest | <source-filename> | <video title>
 3. Briefly report what was ingested and which pages changed.
 
 ## Query
@@ -72,16 +72,16 @@ organized by category._
 
   const LOG_MD_TEMPLATE = `# Wiki Log
 
-_Append-only record of wiki operations. One entry per operation, formatted:_
-## [YYYY-MM-DD] ingest | <video title>
+_Append-only record of wiki operations. One entry per operation, formatted:
+"## [YYYY-MM-DD] ingest | <source-filename> | <video title>"_
 `;
 
   // ── Pure builders ───────────────────────────────────────────────────────────
 
   function slugify(str) {
     return String(str)
-      .toLowerCase()
       .normalize('NFKD')
+      .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 60)
@@ -96,23 +96,28 @@ _Append-only record of wiki operations. One entry per operation, formatted:_
   }
 
   function buildSourceMarkdown(entry) {
-    const esc   = (s) => String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-    const title = entry.video_title || 'Unknown Video';
+    const esc = (s) => String(s)
+      .replace(/\\/g, '\\\\')
+      .replace(/"/g, '\\"')
+      .replace(/[\r\n]+/g, ' ')
+      .replace(/\p{Cc}/gu, '');
+    const title     = entry.video_title || 'Unknown Video';
+    const safeTitle = String(title).replace(/[\r\n]+/g, ' ');
 
     const lines = [
       '---',
       'type: reflecttube-source',
-      `id: ${entry.id}`,
+      `id: "${esc(entry.id)}"`,
       `title: "${esc(title)}"`,
-      `url: ${entry.video_url}`,
+      `url: "${esc(entry.video_url)}"`,
       `site: ${entry.site || 'unknown'}`,
     ];
     if (entry.channel) lines.push(`channel: "${esc(entry.channel)}"`);
-    lines.push(`watched: ${entry.watched_at}`, '---', '', `# ${title}`, '', '## My Reflection', '');
+    lines.push(`watched: ${entry.watched_at}`, '---', '', `# ${safeTitle}`, '', '## My Reflection', '');
     lines.push(
-      entry.skipped || !entry.reflection_text
+      entry.skipped
         ? '_Skipped — no reflection written._'
-        : entry.reflection_text
+        : (entry.reflection_text || '_No reflection text._')
     );
     if (entry.description) lines.push('', '## Video Description', '', entry.description);
     if (entry.transcript)  lines.push('', '## Transcript', '', entry.transcript);
