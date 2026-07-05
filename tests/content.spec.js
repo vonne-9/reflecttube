@@ -293,7 +293,7 @@ test('entry includes transcript, channel, and description from capture', async (
   expect(entries).toHaveLength(1);
   expect(entries[0].site).toBe('youtube');
   expect(entries[0].channel).toBe('Mock Channel');
-  expect(entries[0].description).toBe('A mock video description for testing.');
+  expect(entries[0].description).toBe('A mock {video} description with a "quote" for testing.');
   expect(entries[0].transcript).toBe('Hello world. This is a mock transcript.');
   expect(entries[0].exported).toBe(false);
   await page.close();

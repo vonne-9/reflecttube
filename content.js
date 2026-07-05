@@ -201,7 +201,8 @@ const ReflectContent = (() => {
   }
 
   function _afterModal() {
-    _modalOpen = false;
+    _modalOpen      = false;
+    _capturePromise = null; // don't let a stale capture outlive its modal
     // Reset _triggered only if we've already navigated to a new video
     // (Instagram auto-advanced while modal was open).
     // If same video: keep _triggered=true so the same video can't re-trigger.

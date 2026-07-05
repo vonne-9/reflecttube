@@ -20,13 +20,12 @@ const ReflectCapture = (() => {
   }
 
   /**
-   * Extract a balanced JSON object literal that follows `marker` in `text`.
-   * Handles braces inside strings and escaped quotes.
+   * Extract a balanced JSON object literal starting at the first '{' at or
+   * after index `from` in `text`. Handles braces inside strings and escaped
+   * quotes. Returns the raw slice, or null if no balanced object is found.
    */
-  function _extractJson(text, marker) {
-    const idx = text.indexOf(marker);
-    if (idx === -1) return null;
-    const start = text.indexOf('{', idx);
+  function _extractBalanced(text, from) {
+    const start = text.indexOf('{', from);
     if (start === -1) return null;
     let depth = 0, inStr = false, esc = false;
     for (let i = start; i < text.length; i++) {
@@ -44,15 +43,38 @@ const ReflectCapture = (() => {
     return null;
   }
 
+  /**
+   * Find and parse the player-response object that follows `marker` in `text`.
+   * The marker can appear in several script contexts on real YouTube pages
+   * (not only the `var ytInitialPlayerResponse = {...}` assignment), so retry
+   * across occurrences until a candidate both parses as JSON and looks like a
+   * player response. Returns the parsed object, or null when exhausted.
+   */
+  function _extractJson(text, marker) {
+    let idx = text.indexOf(marker);
+    while (idx !== -1) {
+      const candidate = _extractBalanced(text, idx);
+      if (candidate) {
+        try {
+          const parsed = JSON.parse(candidate);
+          if (parsed && (parsed.videoDetails || parsed.captions)) return parsed;
+        } catch (_) {
+          // Not valid JSON at this occurrence — try the next one
+        }
+      }
+      idx = text.indexOf(marker, idx + 1);
+    }
+    return null;
+  }
+
   async function _captureYouTube() {
     const result = _emptyResult('youtube');
     try {
       // Re-fetch the watch page: the inline player response in the DOM is
       // stale after SPA navigations. Same-origin fetch on youtube.com.
       const html = await (await fetch(location.href, { credentials: 'same-origin' })).text();
-      const json = _extractJson(html, 'ytInitialPlayerResponse');
-      if (!json) return result;
-      const pr = JSON.parse(json);
+      const pr = _extractJson(html, 'ytInitialPlayerResponse');
+      if (!pr) return result;
 
       const vd = pr.videoDetails || {};
       result.channel     = vd.author || null;
@@ -65,8 +87,9 @@ const ReflectCapture = (() => {
       // Prefer human captions over auto-generated ("asr")
       const track = tracks.find((t) => t.kind !== 'asr') || tracks[0];
       if (track && track.baseUrl) {
-        const url = track.baseUrl + (track.baseUrl.includes('fmt=') ? '' : '&fmt=json3');
-        const tt  = await (await fetch(url)).json();
+        const u = new URL(track.baseUrl, location.origin);
+        u.searchParams.set('fmt', 'json3');
+        const tt = await (await fetch(u.toString())).json();
         const raw = (tt.events || [])
           .flatMap((e) => e.segs || [])
           .map((s) => s.utf8 || '')
