@@ -293,3 +293,71 @@ test('syncSources: retrying the same entry overwrites its file, no duplicate', a
   expect(sourceFiles).toEqual(['sources/2026-07-04-retry-me.md']);
   await page.close();
 });
+
+// ── Popup integration ────────────────────────────────────────────────────────
+
+test('popup auto-syncs pending sources on open when permission granted', async () => {
+  await seedStorage(context, [
+    makeWikiEntry({ video_title: 'Auto Synced', watched_at: '2026-07-05T10:00:00Z' }),
+  ]);
+
+  const page = await openPopupWithFsMock(context, extensionId);
+  await expect(page.locator('.toast')).toContainText('Synced 1 source');
+
+  const fs = await readFs(page);
+  expect(fs['sources/2026-07-05-auto-synced.md']).toContain('Auto Synced');
+  expect(fs['CLAUDE.md']).toContain('ReflectTube Wiki — Schema');
+
+  const { readStorage } = require('./helpers');
+  const stored = await readStorage(context);
+  expect(stored[0].exported).toBe(true);
+
+  await expect(page.locator('#wiki-pending')).toHaveText('Wiki up to date');
+  await page.close();
+});
+
+test('popup skips auto-sync silently when permission not granted', async () => {
+  await seedStorage(context, [makeWikiEntry({ video_title: 'Blocked' })]);
+
+  const page = await openPopupWithFsMock(context, extensionId, { permission: 'prompt' });
+  await page.waitForTimeout(500);
+
+  const fs = await readFs(page);
+  expect(Object.keys(fs)).toHaveLength(0);
+  await expect(page.locator('#wiki-pending')).toContainText('1 pending');
+  await expect(page.locator('.toast')).not.toHaveClass(/visible/);
+  await page.close();
+});
+
+test('Sync to wiki button syncs and reports; second click says nothing to sync', async () => {
+  await seedStorage(context, [
+    makeWikiEntry({ video_title: 'Manual One', watched_at: '2026-07-06T10:00:00Z', exported: true }),
+    makeWikiEntry({ video_title: 'Manual Two', watched_at: '2026-07-07T10:00:00Z' }),
+  ]);
+
+  const page = await openPopupWithFsMock(context, extensionId);
+  // Auto-sync already ran for the pending entry on open; wait for it
+  await expect(page.locator('.toast')).toContainText('Synced 1 source');
+
+  await page.click('#btn-wiki-sync');
+  await expect(page.locator('.toast')).toContainText('Nothing to sync');
+
+  const fs = await readFs(page);
+  const sourceFiles = Object.keys(fs).filter((k) => k.startsWith('sources/'));
+  // Only the pending entry was written; the exported:true one was not re-exported
+  expect(sourceFiles).toEqual(['sources/2026-07-07-manual-two.md']);
+  await page.close();
+});
+
+test('wiki bar is hidden when no vault is connected', async () => {
+  const page = await context.newPage();
+  await page.addInitScript(() => {
+    window.__testVaultDB = {
+      save: async () => {}, load: async () => null, remove: async () => {},
+    };
+  });
+  await page.goto(`chrome-extension://${extensionId}/popup.html`);
+
+  await expect(page.locator('#wiki-bar')).toBeHidden();
+  await page.close();
+});

@@ -25,6 +25,17 @@
     <button class="btn btn-vault" id="btn-vault">Connect Vault</button>
   </div>
 
+  <!-- Wiki sync bar (visible only when a vault is connected) -->
+  <div class="vault-bar" id="wiki-bar" style="display:none">
+    <div class="vault-status">
+      <span class="vault-icon">🧠</span>
+      <span class="vault-label" id="wiki-pending"></span>
+    </div>
+    <button class="btn btn-vault" id="btn-wiki-sync" title="Write pending reflections + transcripts into the vault's sources/ folder">
+      Sync to wiki
+    </button>
+  </div>
+
   <div class="toolbar">
     <button class="btn btn-primary" id="btn-export" title="Save reflections to Obsidian vault or download as Markdown">
       ↑ Save to Obsidian

@@ -110,6 +110,16 @@ function clearAllReflections() {
   });
 }
 
+function markExported(id) {
+  return getAllReflections().then((all) => {
+    const entry = all.find((e) => e.id === id);
+    if (entry) entry.exported = true;
+    return new Promise((resolve) =>
+      chrome.storage.local.set({ [STORAGE_KEY]: all }, resolve)
+    );
+  });
+}
+
 // ── Markdown builder ─────────────────────────────────────────────────────────
 
 function buildMarkdown(reflections) {
@@ -179,6 +189,63 @@ function setVaultUI(name) {
   }
 }
 
+// ── Wiki sync ────────────────────────────────────────────────────────────────
+
+function updateWikiBar(handle, reflections) {
+  const bar = document.getElementById('wiki-bar');
+  if (!handle) {
+    bar.style.display = 'none';
+    return;
+  }
+  bar.style.display = 'flex';
+  const pending = reflections.filter((e) => e.exported !== true).length;
+  document.getElementById('wiki-pending').textContent = pending
+    ? `${pending} pending source${pending !== 1 ? 's' : ''}`
+    : 'Wiki up to date';
+}
+
+/**
+ * Sync pending entries into the vault's sources/ folder.
+ * interactive=false (popup open): silent on no-permission / nothing pending.
+ * interactive=true (button click): may prompt for permission, always toasts.
+ */
+async function syncWiki(vaultHandle, { interactive }) {
+  if (!vaultHandle) return;
+  const reflections = await getAllReflections();
+  const pending = reflections.filter((e) => e.exported !== true);
+  updateWikiBar(vaultHandle, reflections);
+
+  if (pending.length === 0) {
+    if (interactive) showToast('Nothing to sync');
+    return;
+  }
+
+  const opts = { mode: 'readwrite' };
+  let granted = (await vaultHandle.queryPermission(opts)) === 'granted';
+  if (!granted && interactive) {
+    granted = (await vaultHandle.requestPermission(opts)) === 'granted';
+  }
+  if (!granted) {
+    if (interactive) showToast('Permission denied — try reconnecting the vault', true);
+    return;
+  }
+
+  try {
+    const count = await ReflectWiki.syncSources(vaultHandle, pending, markExported);
+    showToast(`Synced ${count} source${count !== 1 ? 's' : ''} to wiki`);
+  } catch (err) {
+    console.error('[ReflectTube] Wiki sync error:', err);
+    const written = typeof err.written === 'number' ? err.written : 0;
+    showToast(
+      written > 0
+        ? `Synced ${written} of ${pending.length} — will retry the rest`
+        : 'Wiki sync failed — will retry next time',
+      true
+    );
+  }
+  updateWikiBar(vaultHandle, await getAllReflections());
+}
+
 // ── Rendering ────────────────────────────────────────────────────────────────
 
 function formatDate(isoString) {
@@ -245,6 +312,8 @@ async function init() {
 
   renderList(reflections);
   setVaultUI(vaultHandle ? vaultHandle.name : null);
+  updateWikiBar(vaultHandle, reflections);
+  if (vaultHandle) syncWiki(vaultHandle, { interactive: false });
 
   // ── Vault connect / disconnect ──
   document.getElementById('btn-vault').addEventListener('click', async () => {
@@ -253,6 +322,7 @@ async function init() {
       await VaultDB.remove();
       vaultHandle = null;
       setVaultUI(null);
+      updateWikiBar(null, []);
       showToast('Vault disconnected');
       return;
     }
@@ -268,6 +338,8 @@ async function init() {
       vaultHandle = handle;
       setVaultUI(handle.name);
       showToast(`Connected to "${handle.name}"`);
+      updateWikiBar(vaultHandle, await getAllReflections());
+      syncWiki(vaultHandle, { interactive: false });
     } catch (err) {
       // User cancelled the picker — not an error worth surfacing
       if (err.name !== 'AbortError') {
@@ -324,11 +396,16 @@ async function init() {
     document.getElementById('confirm-banner').style.display = 'none';
   });
 
+  document.getElementById('btn-wiki-sync').addEventListener('click', () => {
+    syncWiki(vaultHandle, { interactive: true });
+  });
+
   // Re-render when storage changes while popup is open
   chrome.storage.onChanged.addListener((changes) => {
     if (changes[STORAGE_KEY]) {
       reflections = changes[STORAGE_KEY].newValue || [];
       renderList(reflections);
+      updateWikiBar(vaultHandle, reflections);
     }
   });
 }
