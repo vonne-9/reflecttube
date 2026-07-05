@@ -140,3 +140,156 @@ test('sourceFilename: date-slug from watched_at and title', async () => {
   expect(results[2].length).toBeLessThanOrEqual('2026-07-01-'.length + 60);
   await page.close();
 });
+
+// ── Sync tests: in-memory directory-handle mock ──────────────────────────────
+
+/**
+ * Open the popup with a mock vault whose files live in window.__fs
+ * (an object keyed by vault-relative path, e.g. 'sources/2026-07-01-foo.md').
+ *
+ * @param {object} opts
+ * @param {string} opts.permission        result of query/requestPermission
+ * @param {object} opts.preexistingFiles  initial window.__fs contents
+ */
+async function openPopupWithFsMock(context, extensionId, opts = {}) {
+  const { permission = 'granted', preexistingFiles = {} } = opts;
+  const page = await context.newPage();
+
+  await page.addInitScript(({ permission, preexistingFiles }) => {
+    window.__fs = Object.assign({}, preexistingFiles);
+
+    function makeDir(prefix, name) {
+      return {
+        name,
+        kind: 'directory',
+        queryPermission:   async () => permission,
+        requestPermission: async () => permission,
+        getDirectoryHandle: async (n) => makeDir(prefix + n + '/', n),
+        getFileHandle: async (n, o) => {
+          const path = prefix + n;
+          if (!(path in window.__fs)) {
+            if (!o || !o.create) {
+              const e = new Error('not found');
+              e.name = 'NotFoundError';
+              throw e;
+            }
+            window.__fs[path] = '';
+          }
+          return {
+            name: n,
+            getFile: async () => ({ text: async () => window.__fs[path] }),
+            createWritable: async () => ({
+              write: async (c) => { window.__fs[path] = c; },
+              close: async () => {},
+            }),
+          };
+        },
+      };
+    }
+
+    const rootHandle = makeDir('', 'ObsidianVault');
+    window.__testVaultDB = {
+      save:   async () => {},
+      load:   async () => rootHandle,
+      remove: async () => {},
+    };
+    window.showDirectoryPicker = async () => rootHandle;
+  }, { permission, preexistingFiles });
+
+  await page.goto(`chrome-extension://${extensionId}/popup.html`);
+  return page;
+}
+
+const readFs = (page) => page.evaluate(() => window.__fs);
+
+test('syncSources: writes source files, scaffolds wiki, marks exported', async () => {
+  const e1 = makeWikiEntry({ video_title: 'First Video',  watched_at: '2026-07-01T10:00:00Z' });
+  const e2 = makeWikiEntry({ video_title: 'Second Video', watched_at: '2026-07-02T10:00:00Z',
+                             skipped: true, reflection_text: null });
+  await seedStorage(context, [e1, e2]);
+
+  const page = await openPopupWithFsMock(context, extensionId);
+  const count = await page.evaluate(async () => {
+    const handle  = await window.__testVaultDB.load();
+    const entries = await new Promise((res) =>
+      chrome.storage.local.get(['reflecttube_reflections'], (r) => res(r.reflecttube_reflections || [])));
+    return ReflectWiki.syncSources(handle, entries.filter((e) => e.exported !== true),
+      async (id) => {
+        const all = await new Promise((res) =>
+          chrome.storage.local.get(['reflecttube_reflections'], (r) => res(r.reflecttube_reflections || [])));
+        const entry = all.find((e) => e.id === id);
+        if (entry) entry.exported = true;
+        await new Promise((res) => chrome.storage.local.set({ reflecttube_reflections: all }, res));
+      });
+  });
+
+  expect(count).toBe(2);
+  const fs = await readFs(page);
+  expect(fs['CLAUDE.md']).toContain('ReflectTube Wiki — Schema');
+  expect(fs['wiki/index.md']).toContain('# Wiki Index');
+  expect(fs['wiki/log.md']).toContain('# Wiki Log');
+  expect(fs['sources/2026-07-01-first-video.md']).toContain('First Video');
+  expect(fs['sources/2026-07-02-second-video.md']).toContain('_Skipped — no reflection written._');
+
+  const { readStorage } = require('./helpers');
+  const stored = await readStorage(context);
+  expect(stored.every((e) => e.exported === true)).toBe(true);
+  await page.close();
+});
+
+test('syncSources: never overwrites an existing CLAUDE.md', async () => {
+  await seedStorage(context, [makeWikiEntry()]);
+  const page = await openPopupWithFsMock(context, extensionId, {
+    preexistingFiles: { 'CLAUDE.md': 'MY CUSTOM SCHEMA — do not touch' },
+  });
+
+  await page.evaluate(async () => {
+    const handle  = await window.__testVaultDB.load();
+    const entries = await new Promise((res) =>
+      chrome.storage.local.get(['reflecttube_reflections'], (r) => res(r.reflecttube_reflections || [])));
+    return ReflectWiki.syncSources(handle, entries, async () => {});
+  });
+
+  const fs = await readFs(page);
+  expect(fs['CLAUDE.md']).toBe('MY CUSTOM SCHEMA — do not touch');
+  await page.close();
+});
+
+test('syncSources: filename collision between different entries gets a suffix', async () => {
+  const a = makeWikiEntry({ video_title: 'Same Title', watched_at: '2026-07-03T08:00:00Z' });
+  const b = makeWikiEntry({ video_title: 'Same Title', watched_at: '2026-07-03T20:00:00Z' });
+  await seedStorage(context, [a, b]);
+
+  const page = await openPopupWithFsMock(context, extensionId);
+  await page.evaluate(async () => {
+    const handle  = await window.__testVaultDB.load();
+    const entries = await new Promise((res) =>
+      chrome.storage.local.get(['reflecttube_reflections'], (r) => res(r.reflecttube_reflections || [])));
+    return ReflectWiki.syncSources(handle, entries, async () => {});
+  });
+
+  const fs = await readFs(page);
+  expect(fs['sources/2026-07-03-same-title.md']).toBeDefined();
+  expect(fs['sources/2026-07-03-same-title-2.md']).toBeDefined();
+  await page.close();
+});
+
+test('syncSources: retrying the same entry overwrites its file, no duplicate', async () => {
+  const entry = makeWikiEntry({ video_title: 'Retry Me', watched_at: '2026-07-04T10:00:00Z' });
+  await seedStorage(context, [entry]);
+
+  const page = await openPopupWithFsMock(context, extensionId);
+  await page.evaluate(async () => {
+    const handle  = await window.__testVaultDB.load();
+    const entries = await new Promise((res) =>
+      chrome.storage.local.get(['reflecttube_reflections'], (r) => res(r.reflecttube_reflections || [])));
+    // Sync twice with exported never marked — simulates a crash after write
+    await ReflectWiki.syncSources(handle, entries, async () => {});
+    await ReflectWiki.syncSources(handle, entries, async () => {});
+  });
+
+  const fs = await readFs(page);
+  const sourceFiles = Object.keys(fs).filter((k) => k.startsWith('sources/'));
+  expect(sourceFiles).toEqual(['sources/2026-07-04-retry-me.md']);
+  await page.close();
+});

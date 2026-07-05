@@ -124,6 +124,82 @@ _Append-only record of wiki operations. One entry per operation, formatted:
     return lines.join('\n') + '\n';
   }
 
+  // ── Vault I/O ───────────────────────────────────────────────────────────────
+
+  async function _writeFile(dir, name, content) {
+    const fh = await dir.getFileHandle(name, { create: true });
+    const w  = await fh.createWritable();
+    await w.write(content);
+    await w.close();
+  }
+
+  /** Write only if the file doesn't exist — user/LLM-owned files are sacred. */
+  async function _writeIfAbsent(dir, name, content) {
+    try {
+      await dir.getFileHandle(name);
+      return false;
+    } catch (err) {
+      if (err.name !== 'NotFoundError') throw err;
+      await _writeFile(dir, name, content);
+      return true;
+    }
+  }
+
+  /** Create sources/ + wiki/ and the schema/stub files (once). */
+  async function ensureScaffold(dirHandle) {
+    await dirHandle.getDirectoryHandle('sources', { create: true });
+    const wikiDir = await dirHandle.getDirectoryHandle('wiki', { create: true });
+    await _writeIfAbsent(dirHandle, 'CLAUDE.md', CLAUDE_MD_TEMPLATE);
+    await _writeIfAbsent(wikiDir, 'index.md', INDEX_MD_TEMPLATE);
+    await _writeIfAbsent(wikiDir, 'log.md', LOG_MD_TEMPLATE);
+  }
+
+  /**
+   * Pick a filename for the entry. If the natural name is taken by a file
+   * from a DIFFERENT entry (id mismatch in its frontmatter), suffix -2, -3…
+   * A file from the SAME entry (retry after a crash) is overwritten.
+   */
+  async function _resolveFilename(sourcesDir, entry) {
+    const base = sourceFilename(entry);
+    for (let i = 1; i < 100; i++) {
+      const name = i === 1 ? `${base}.md` : `${base}-${i}.md`;
+      let existing;
+      try {
+        existing = await sourcesDir.getFileHandle(name);
+      } catch (err) {
+        if (err.name !== 'NotFoundError') throw err;
+        return name; // free slot
+      }
+      const text = await (await existing.getFile()).text();
+      if (text.includes(`id: "${entry.id}"`)) return name; // same entry — retry
+    }
+    return `${base}-${String(entry.id).slice(0, 8)}.md`;
+  }
+
+  /**
+   * Write every pending entry into <vault>/sources/, oldest first.
+   * Calls markExported(entry.id) after each successful write, so a failure
+   * mid-sync leaves the remainder pending for the next run.
+   * Returns the number of files written.
+   */
+  async function syncSources(dirHandle, pendingEntries, markExported) {
+    await ensureScaffold(dirHandle);
+    const sourcesDir = await dirHandle.getDirectoryHandle('sources', { create: true });
+    const sorted = [...pendingEntries].sort(
+      (a, b) => new Date(a.watched_at) - new Date(b.watched_at)
+    );
+
+    let count = 0;
+    for (const entry of sorted) {
+      const name = await _resolveFilename(sourcesDir, entry);
+      await _writeFile(sourcesDir, name, buildSourceMarkdown(entry));
+      await markExported(entry.id);
+      count++;
+    }
+    return count;
+  }
+
   return { slugify, sourceFilename, buildSourceMarkdown,
+           ensureScaffold, syncSources,
            CLAUDE_MD_TEMPLATE, INDEX_MD_TEMPLATE, LOG_MD_TEMPLATE };
 })();
