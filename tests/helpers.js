@@ -17,7 +17,10 @@ async function launchWithExtension() {
   const userDataDir = require('os').tmpdir() + '/reflecttube-pw-' + Date.now();
 
   const context = await chromium.launchPersistentContext(userDataDir, {
-    headless: false,
+    // Extensions require full Chromium ("new headless"); the default
+    // headless shell does not load extensions.
+    channel: 'chromium',
+    headless: true,
     args: [
       `--disable-extensions-except=${EXTENSION_PATH}`,
       `--load-extension=${EXTENSION_PATH}`,

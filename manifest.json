@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ReflectTube",
   "version": "1.0.0",
-  "description": "Encourages active thinking by prompting reflections after YouTube videos.",
+  "description": "Encourages active thinking by prompting reflections after YouTube videos and Instagram Reels.",
   "permissions": [
     "storage",
     "unlimitedStorage"
