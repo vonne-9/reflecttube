@@ -4,17 +4,19 @@
   "version": "1.0.0",
   "description": "Encourages active thinking by prompting reflections after YouTube videos.",
   "permissions": [
-    "storage"
+    "storage",
+    "unlimitedStorage"
   ],
   "host_permissions": [
-    "https://www.youtube.com/*"
+    "https://www.youtube.com/*",
+    "https://www.instagram.com/*"
   ],
   "background": {
     "service_worker": "background.js"
   },
   "content_scripts": [
     {
-      "matches": ["https://www.youtube.com/*"],
+      "matches": ["https://www.youtube.com/*", "https://www.instagram.com/*"],
       "js": ["storage.js", "modal.js", "content.js"],
       "css": ["modal.css"],
       "run_at": "document_idle"
