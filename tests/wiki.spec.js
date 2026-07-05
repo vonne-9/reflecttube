@@ -68,7 +68,7 @@ test('buildSourceMarkdown: frontmatter and all sections', async () => {
   expect(md).toContain('url: "https://www.youtube.com/watch?v=x1"');
   expect(md).toContain('site: youtube');
   expect(md).toContain('channel: "Cal Channel"');
-  expect(md).toContain('watched: 2026-07-01T10:00:00.000Z');
+  expect(md).toContain('watched: "2026-07-01T10:00:00.000Z"');
   expect(md).toContain('# Deep "Work" Explained');
   expect(md).toContain('## My Reflection');
   expect(md).toContain('Focus is a superpower.');

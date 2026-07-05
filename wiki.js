@@ -113,7 +113,7 @@ _Append-only record of wiki operations. One entry per operation, formatted:
       `site: ${entry.site || 'unknown'}`,
     ];
     if (entry.channel) lines.push(`channel: "${esc(entry.channel)}"`);
-    lines.push(`watched: ${entry.watched_at}`, '---', '', `# ${safeTitle}`, '', '## My Reflection', '');
+    lines.push(`watched: "${esc(entry.watched_at || '')}"`, '---', '', `# ${safeTitle}`, '', '## My Reflection', '');
     lines.push(
       entry.skipped
         ? '_Skipped — no reflection written._'
@@ -158,6 +158,10 @@ _Append-only record of wiki operations. One entry per operation, formatted:
    * Pick a filename for the entry. If the natural name is taken by a file
    * from a DIFFERENT entry (id mismatch in its frontmatter), suffix -2, -3…
    * A file from the SAME entry (retry after a crash) is overwritten.
+   *
+   * A crash between file creation and close can leave a zero-byte file
+   * squatting the natural name; the id-probe then suffixes past it rather
+   * than clobbering it — that is the intended recovery.
    */
   async function _resolveFilename(sourcesDir, entry) {
     const base = sourceFilename(entry);
@@ -180,20 +184,30 @@ _Append-only record of wiki operations. One entry per operation, formatted:
    * Write every pending entry into <vault>/sources/, oldest first.
    * Calls markExported(entry.id) after each successful write, so a failure
    * mid-sync leaves the remainder pending for the next run.
-   * Returns the number of files written.
+   * Already-exported entries are filtered out defensively; callers normally
+   * pre-filter.
+   * Returns the number of files written. On a mid-loop failure the thrown
+   * error carries `err.written` — the number of entries already durably
+   * synced this run.
    */
   async function syncSources(dirHandle, pendingEntries, markExported) {
     await ensureScaffold(dirHandle);
     const sourcesDir = await dirHandle.getDirectoryHandle('sources', { create: true });
-    const sorted = [...pendingEntries].sort(
-      (a, b) => new Date(a.watched_at) - new Date(b.watched_at)
+    const pending = pendingEntries.filter((e) => e.exported !== true);
+    const sorted = [...pending].sort((a, b) =>
+      String(a.watched_at || '') < String(b.watched_at || '') ? -1 : 1
     );
 
     let count = 0;
     for (const entry of sorted) {
-      const name = await _resolveFilename(sourcesDir, entry);
-      await _writeFile(sourcesDir, name, buildSourceMarkdown(entry));
-      await markExported(entry.id);
+      try {
+        const name = await _resolveFilename(sourcesDir, entry);
+        await _writeFile(sourcesDir, name, buildSourceMarkdown(entry));
+        await markExported(entry.id);
+      } catch (err) {
+        err.written = count; // entries already durably synced this run
+        throw err;
+      }
       count++;
     }
     return count;
