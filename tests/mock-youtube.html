@@ -30,6 +30,26 @@
     <video class="html5-main-video" playsinline></video>
   </div>
 
+  <!-- Fake player response — capture.js parses this out of the fetched HTML -->
+  <script>
+    var ytInitialPlayerResponse = {
+      "videoDetails": {
+        "author": "Mock Channel",
+        "shortDescription": "A mock {video} description with a \"quote\" for testing."
+      },
+      "captions": {
+        "playerCaptionsTracklistRenderer": {
+          "captionTracks": [
+            {
+              "baseUrl": "https://www.youtube.com/api/timedtext?v=reflecttube-test&lang=en",
+              "languageCode": "en"
+            }
+          ]
+        }
+      }
+    };
+  </script>
+
   <script>
     // Generate a real video blob via MediaRecorder so the <video> element
     // has a genuine non-zero duration that is accessible from any JavaScript

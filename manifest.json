@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ReflectTube",
   "version": "1.0.0",
-  "description": "Encourages active thinking by prompting reflections after YouTube videos.",
+  "description": "Encourages active thinking by prompting reflections after YouTube videos and Instagram Reels.",
   "permissions": [
     "storage",
     "unlimitedStorage"
@@ -17,7 +17,7 @@
   "content_scripts": [
     {
       "matches": ["https://www.youtube.com/*", "https://www.instagram.com/*"],
-      "js": ["storage.js", "modal.js", "content.js"],
+      "js": ["storage.js", "capture.js", "modal.js", "content.js"],
       "css": ["modal.css"],
       "run_at": "document_idle"
     }

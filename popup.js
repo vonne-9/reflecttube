@@ -14,6 +14,7 @@
  */
 
 const STORAGE_KEY = 'reflecttube_reflections';
+const EXPORTED_KEY = 'reflecttube_exported_ids';
 const NOTE_FILENAME = 'ReflectTube Notes.md';
 
 // ── IndexedDB — persists the FileSystemDirectoryHandle across popup opens ────
@@ -110,6 +111,35 @@ function clearAllReflections() {
   });
 }
 
+/** Ids of entries already written to the wiki, as a Set. */
+function getExportedIds() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get([EXPORTED_KEY], (result) => {
+      resolve(new Set(result[EXPORTED_KEY] || []));
+    });
+  });
+}
+
+/**
+ * Record that an entry has been written to the wiki.
+ * Writes only EXPORTED_KEY — the popup is its sole writer — and never
+ * rewrites the reflections array, so it cannot race the content script's
+ * appends to STORAGE_KEY.
+ */
+function markExported(id) {
+  return new Promise((resolve, reject) => {
+    chrome.storage.local.get([EXPORTED_KEY], (result) => {
+      const ids = result[EXPORTED_KEY] || [];
+      if (ids.includes(id)) return resolve();
+      ids.push(id);
+      chrome.storage.local.set({ [EXPORTED_KEY]: ids }, () => {
+        if (chrome.runtime.lastError) reject(chrome.runtime.lastError);
+        else resolve();
+      });
+    });
+  });
+}
+
 // ── Markdown builder ─────────────────────────────────────────────────────────
 
 function buildMarkdown(reflections) {
@@ -179,6 +209,96 @@ function setVaultUI(name) {
   }
 }
 
+// ── Wiki sync ────────────────────────────────────────────────────────────────
+
+// Live vault handle — kept in sync at init/connect/disconnect so async code
+// (updateWikiBar after an in-flight sync) always sees the current state.
+let currentVaultHandle = null;
+// Guards against overlapping syncs (auto-sync racing a button click).
+let _syncing = false;
+
+/** Count of entries not yet written to the wiki. */
+async function getPendingCount() {
+  const [reflections, exportedIds] = await Promise.all([
+    getAllReflections(),
+    getExportedIds(),
+  ]);
+  return reflections.filter((e) => !exportedIds.has(e.id)).length;
+}
+
+function updateWikiBar(pendingCount) {
+  const bar = document.getElementById('wiki-bar');
+  if (!currentVaultHandle) {
+    bar.style.display = 'none';
+    return;
+  }
+  bar.style.display = 'flex';
+  document.getElementById('wiki-pending').textContent = pendingCount
+    ? `${pendingCount} pending source${pendingCount !== 1 ? 's' : ''}`
+    : 'Wiki up to date';
+}
+
+async function refreshWikiBar() {
+  updateWikiBar(await getPendingCount());
+}
+
+/**
+ * Sync pending entries into the vault's sources/ folder.
+ * interactive=false (popup open): silent on no-permission / nothing pending.
+ * interactive=true (button click): may prompt for permission, always toasts.
+ *
+ * The _syncing guard and button-disable are set BEFORE the first await, so an
+ * overlapping call (e.g. a button click while auto-sync — or its permission
+ * prompt — is in flight) is impossible, not merely benign.
+ */
+async function syncWiki(vaultHandle, { interactive }) {
+  if (!vaultHandle || _syncing) return;
+  _syncing = true;
+  const syncBtn = document.getElementById('btn-wiki-sync');
+  syncBtn.disabled = true;
+  try {
+    const [reflections, exportedIds] = await Promise.all([
+      getAllReflections(),
+      getExportedIds(),
+    ]);
+    const pending = reflections.filter((e) => !exportedIds.has(e.id));
+    updateWikiBar(pending.length);
+
+    if (pending.length === 0) {
+      if (interactive) showToast('Nothing to sync');
+      return;
+    }
+
+    const opts = { mode: 'readwrite' };
+    let granted = (await vaultHandle.queryPermission(opts)) === 'granted';
+    if (!granted && interactive) {
+      granted = (await vaultHandle.requestPermission(opts)) === 'granted';
+    }
+    if (!granted) {
+      if (interactive) showToast('Permission denied — try reconnecting the vault', true);
+      return;
+    }
+
+    try {
+      const count = await ReflectWiki.syncSources(vaultHandle, pending, markExported);
+      showToast(`Synced ${count} source${count !== 1 ? 's' : ''} to wiki`);
+    } catch (err) {
+      console.error('[ReflectTube] Wiki sync error:', err);
+      const written = typeof err.written === 'number' ? err.written : 0;
+      showToast(
+        written > 0
+          ? `Synced ${written} of ${pending.length} — will retry the rest`
+          : 'Wiki sync failed — will retry next time',
+        true
+      );
+    }
+  } finally {
+    _syncing = false;
+    syncBtn.disabled = false;
+  }
+  await refreshWikiBar();
+}
+
 // ── Rendering ────────────────────────────────────────────────────────────────
 
 function formatDate(isoString) {
@@ -240,19 +360,22 @@ function renderList(reflections) {
 // ── Bootstrap ────────────────────────────────────────────────────────────────
 
 async function init() {
-  let reflections  = await getAllReflections();
-  let vaultHandle  = await VaultDB.load();
+  let reflections    = await getAllReflections();
+  currentVaultHandle = await VaultDB.load();
 
   renderList(reflections);
-  setVaultUI(vaultHandle ? vaultHandle.name : null);
+  setVaultUI(currentVaultHandle ? currentVaultHandle.name : null);
+  await refreshWikiBar();
+  if (currentVaultHandle) syncWiki(currentVaultHandle, { interactive: false });
 
   // ── Vault connect / disconnect ──
   document.getElementById('btn-vault').addEventListener('click', async () => {
-    if (vaultHandle) {
+    if (currentVaultHandle) {
       // Disconnect
       await VaultDB.remove();
-      vaultHandle = null;
+      currentVaultHandle = null;
       setVaultUI(null);
+      updateWikiBar(0);
       showToast('Vault disconnected');
       return;
     }
@@ -265,9 +388,11 @@ async function init() {
     try {
       const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
       await VaultDB.save(handle);
-      vaultHandle = handle;
+      currentVaultHandle = handle;
       setVaultUI(handle.name);
       showToast(`Connected to "${handle.name}"`);
+      await refreshWikiBar();
+      syncWiki(currentVaultHandle, { interactive: false });
     } catch (err) {
       // User cancelled the picker — not an error worth surfacing
       if (err.name !== 'AbortError') {
@@ -287,15 +412,15 @@ async function init() {
 
     const md = buildMarkdown(reflections);
 
-    if (vaultHandle) {
+    if (currentVaultHandle) {
       try {
-        const ok = await verifyPermission(vaultHandle);
+        const ok = await verifyPermission(currentVaultHandle);
         if (!ok) {
           showToast('Permission denied — try reconnecting the vault', true);
           return;
         }
-        await writeToVault(vaultHandle, md);
-        showToast(`Saved to "${vaultHandle.name}/${NOTE_FILENAME}"`);
+        await writeToVault(currentVaultHandle, md);
+        showToast(`Saved to "${currentVaultHandle.name}/${NOTE_FILENAME}"`);
       } catch (err) {
         console.error('[ReflectTube] Vault write error:', err);
         showToast('Write failed — falling back to download', true);
@@ -315,6 +440,8 @@ async function init() {
   document.getElementById('confirm-yes').addEventListener('click', async () => {
     document.getElementById('confirm-banner').style.display = 'none';
     await clearAllReflections();
+    // Exported-state is meaningless without the entries it refers to.
+    await new Promise((resolve) => chrome.storage.local.remove([EXPORTED_KEY], resolve));
     reflections = [];
     renderList(reflections);
     showToast('All reflections cleared');
@@ -324,11 +451,18 @@ async function init() {
     document.getElementById('confirm-banner').style.display = 'none';
   });
 
+  document.getElementById('btn-wiki-sync').addEventListener('click', () => {
+    syncWiki(currentVaultHandle, { interactive: true });
+  });
+
   // Re-render when storage changes while popup is open
   chrome.storage.onChanged.addListener((changes) => {
     if (changes[STORAGE_KEY]) {
       reflections = changes[STORAGE_KEY].newValue || [];
       renderList(reflections);
+    }
+    if (changes[STORAGE_KEY] || changes[EXPORTED_KEY]) {
+      refreshWikiBar();
     }
   });
 }
