@@ -246,46 +246,52 @@ async function refreshWikiBar() {
  * Sync pending entries into the vault's sources/ folder.
  * interactive=false (popup open): silent on no-permission / nothing pending.
  * interactive=true (button click): may prompt for permission, always toasts.
+ *
+ * The _syncing guard and button-disable are set BEFORE the first await, so an
+ * overlapping call (e.g. a button click while auto-sync — or its permission
+ * prompt — is in flight) is impossible, not merely benign.
  */
 async function syncWiki(vaultHandle, { interactive }) {
   if (!vaultHandle || _syncing) return;
-  const [reflections, exportedIds] = await Promise.all([
-    getAllReflections(),
-    getExportedIds(),
-  ]);
-  const pending = reflections.filter((e) => !exportedIds.has(e.id));
-  updateWikiBar(pending.length);
-
-  if (pending.length === 0) {
-    if (interactive) showToast('Nothing to sync');
-    return;
-  }
-
-  const opts = { mode: 'readwrite' };
-  let granted = (await vaultHandle.queryPermission(opts)) === 'granted';
-  if (!granted && interactive) {
-    granted = (await vaultHandle.requestPermission(opts)) === 'granted';
-  }
-  if (!granted) {
-    if (interactive) showToast('Permission denied — try reconnecting the vault', true);
-    return;
-  }
-
   _syncing = true;
   const syncBtn = document.getElementById('btn-wiki-sync');
   syncBtn.disabled = true;
   try {
-    const count = await ReflectWiki.syncSources(vaultHandle, pending, markExported);
-    showToast(`Synced ${count} source${count !== 1 ? 's' : ''} to wiki`);
-  } catch (err) {
-    console.error('[ReflectTube] Wiki sync error:', err);
-    const written = typeof err.written === 'number' ? err.written : 0;
-    showToast(
-      written > 0
-        ? `Synced ${written} of ${pending.length} — will retry the rest`
-        : 'Wiki sync failed — will retry next time',
-      true
-    );
+    const [reflections, exportedIds] = await Promise.all([
+      getAllReflections(),
+      getExportedIds(),
+    ]);
+    const pending = reflections.filter((e) => !exportedIds.has(e.id));
+    updateWikiBar(pending.length);
+
+    if (pending.length === 0) {
+      if (interactive) showToast('Nothing to sync');
+      return;
+    }
+
+    const opts = { mode: 'readwrite' };
+    let granted = (await vaultHandle.queryPermission(opts)) === 'granted';
+    if (!granted && interactive) {
+      granted = (await vaultHandle.requestPermission(opts)) === 'granted';
+    }
+    if (!granted) {
+      if (interactive) showToast('Permission denied — try reconnecting the vault', true);
+      return;
+    }
+
+    try {
+      const count = await ReflectWiki.syncSources(vaultHandle, pending, markExported);
+      showToast(`Synced ${count} source${count !== 1 ? 's' : ''} to wiki`);
+    } catch (err) {
+      console.error('[ReflectTube] Wiki sync error:', err);
+      const written = typeof err.written === 'number' ? err.written : 0;
+      showToast(
+        written > 0
+          ? `Synced ${written} of ${pending.length} — will retry the rest`
+          : 'Wiki sync failed — will retry next time',
+        true
+      );
+    }
   } finally {
     _syncing = false;
     syncBtn.disabled = false;
