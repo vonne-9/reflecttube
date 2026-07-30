@@ -24,7 +24,9 @@ const ReflectPanel = (() => {
   let _timer        = null;
   let _statusTimer  = null;
   let _open         = false;
-  let _visible      = true;
+  // Hidden until content.js confirms we're on a watch page, so the tab can
+  // never flash on a YouTube page the panel doesn't belong on.
+  let _visible      = false;
   let _userToggled  = false; // true once the user explicitly opened/closed
 
   /** Build the panel DOM and restore the open/closed preference. */

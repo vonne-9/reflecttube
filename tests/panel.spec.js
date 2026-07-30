@@ -168,6 +168,44 @@ test('whitespace-only text creates no entry', async () => {
   await page.close();
 });
 
+test('a modal submitted after navigating away does not capture the new viewing', async () => {
+  // The modal deliberately stays open across a navigation (so an auto-advance
+  // can't dismiss it). Its save must belong to the viewing that triggered it
+  // and must not adopt that entry as the *new* viewing's entry — otherwise the
+  // next thing typed in the panel overwrites the previous video's reflection.
+  const page = await gotoMockWatch(context);
+  await page.waitForSelector('[data-rt-ready]', { timeout: 10_000 });
+
+  // Video A ends with nothing written live → the modal opens
+  await page.evaluate(() => {
+    document.querySelector('video').dispatchEvent(new Event('ended', { bubbles: true }));
+  });
+  await page.waitForSelector('#reflecttube-overlay', { timeout: 6000 });
+
+  // Navigate to video B while the modal is still up
+  await page.evaluate((url) => {
+    history.pushState({}, '', url);
+    document.dispatchEvent(new Event('yt-navigate-finish'));
+  }, MOCK_URL_2);
+  await expect(page.locator('#reflecttube-overlay')).toBeVisible();
+
+  // Submit the modal — this reflection belongs to video A
+  await page.fill('#reflecttube-textarea', 'Reflection that belongs to video A.');
+  await page.click('#reflecttube-submit-btn');
+  await expect(page.locator('#reflecttube-overlay')).toBeHidden({ timeout: 6000 });
+
+  // Now write about video B in the panel
+  await openReflectPanel(page);
+  await page.fill('#reflecttube-panel-textarea', 'Reflection that belongs to video B.');
+  const entries = await waitForEntries(context, 2);
+
+  const forA = entries.find((e) => e.video_url.includes('reflecttube-test'));
+  const forB = entries.find((e) => e.video_url.includes('second-video'));
+  expect(forA.reflection_text).toBe('Reflection that belongs to video A.');
+  expect(forB.reflection_text).toBe('Reflection that belongs to video B.');
+  await page.close();
+});
+
 test('a new viewing creates a separate entry and preserves the earlier one', async () => {
   const page = await gotoMockWatch(context);
   await openReflectPanel(page);

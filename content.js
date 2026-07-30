@@ -149,9 +149,15 @@ const ReflectContent = (() => {
 
   async function _onEnded() {
     if (_triggered) return;
+    // These awaits mean navigation can happen mid-check; bail if it does so we
+    // never open a modal for a video the user has already left.
+    const seq = _viewingSeq;
     // Land any in-flight panel text first, then decide.
     if (_panelReady) await ReflectPanel.flush();
-    if (await _hasReflection()) {
+    if (seq !== _viewingSeq) return;
+    const already = await _hasReflection();
+    if (seq !== _viewingSeq) return;
+    if (already) {
       _triggered = true; // reflection already captured live — no modal
       return;
     }
@@ -188,11 +194,17 @@ const ReflectContent = (() => {
     const title = _resolveTitle();
     const url   = location.href;
 
+    // Bind this modal to the viewing that opened it. The modal deliberately
+    // survives a navigation (so an auto-advance can't dismiss it), so by the
+    // time it is submitted the current viewing may already be a different
+    // video — its save must not touch that viewing's entry.
+    const viewing = { seq: _viewingSeq, entryId: _currentEntryId };
+
     ReflectModal.show({
       title,
       url,
-      onSubmit: (text) => _handleSubmit(text, title, url),
-      onSkip:   ()     => _handleSkip(title, url),
+      onSubmit: (text) => _handleSubmit(text, title, url, viewing),
+      onSkip:   ()     => _handleSkip(title, url, viewing),
     });
   }
 
@@ -222,28 +234,29 @@ const ReflectContent = (() => {
     }
   }
 
-  async function _handleSubmit(text, title, url) {
+  async function _handleSubmit(text, title, url, viewing) {
     const captured = await _withTimeout(_capturePromise, 4000);
-    await _persistReflection({ title, url, text, skipped: false, captured });
+    await _persistReflection({ title, url, text, skipped: false, captured, viewing });
     _afterModal();
   }
 
-  async function _handleSkip(title, url) {
+  async function _handleSkip(title, url, viewing) {
     const captured = await _withTimeout(_capturePromise, 4000);
-    await _persistReflection({ title, url, text: null, skipped: true, captured });
+    await _persistReflection({ title, url, text: null, skipped: true, captured, viewing });
     _afterModal();
   }
 
-  /** Upsert the current viewing's entry from the modal. */
-  async function _persistReflection({ title, url, text, skipped, captured }) {
-    const seq = _viewingSeq;
+  /** Upsert the entry of the viewing whose modal this was. */
+  async function _persistReflection({ title, url, text, skipped, captured, viewing }) {
     try {
       const entry = await ReflectStorage.saveReflection(
-        _currentEntryId,
+        viewing.entryId,
         _buildMeta({ title, url, captured }),
         { text, skipped }
       );
-      if (seq === _viewingSeq) _currentEntryId = entry.id;
+      // Only adopt this entry as the live one while we are still on the same
+      // viewing; otherwise a later panel edit would overwrite this reflection.
+      if (viewing.seq === _viewingSeq) _currentEntryId = entry.id;
     } catch (err) {
       console.error('[ReflectTube] Failed to save reflection:', err);
     }
