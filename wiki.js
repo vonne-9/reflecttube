@@ -182,8 +182,8 @@ _Append-only record of wiki operations. One entry per operation, formatted:
 
   /**
    * Write every pending entry into <vault>/sources/, oldest first.
-   * Calls markExported(entry.id) after each successful write, so a failure
-   * mid-sync leaves the remainder pending for the next run.
+   * Calls markExported(entry.id, entry.updated_at) after each successful write,
+   * so a failure mid-sync leaves the remainder pending for the next run.
    * Contract: the caller passes only pending (not-yet-exported) entries —
    * exported-state bookkeeping lives entirely with the caller.
    * Returns the number of files written. On a mid-loop failure the thrown
@@ -202,7 +202,7 @@ _Append-only record of wiki operations. One entry per operation, formatted:
       try {
         const name = await _resolveFilename(sourcesDir, entry);
         await _writeFile(sourcesDir, name, buildSourceMarkdown(entry));
-        await markExported(entry.id);
+        await markExported(entry.id, entry.updated_at);
       } catch (err) {
         err.written = count; // entries already durably synced this run
         throw err;
