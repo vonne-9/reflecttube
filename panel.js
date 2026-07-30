@@ -25,6 +25,7 @@ const ReflectPanel = (() => {
   let _statusTimer  = null;
   let _open         = false;
   let _visible      = true;
+  let _userToggled  = false; // true once the user explicitly opened/closed
 
   /** Build the panel DOM and restore the open/closed preference. */
   function init({ onSave }) {
@@ -32,6 +33,10 @@ const ReflectPanel = (() => {
     _onSave = onSave;
     _build();
     chrome.storage.local.get([OPEN_KEY], (result) => {
+      // The preference load is async: if the user already clicked the tab in
+      // the meantime, their choice wins — restoring here would snap the panel
+      // shut under them.
+      if (_userToggled) return;
       _open = Boolean(result[OPEN_KEY]);
       _apply();
     });
@@ -88,8 +93,19 @@ const ReflectPanel = (() => {
     if (_timer) { clearTimeout(_timer); _timer = null; }
     if (!_onSave || !_textarea) return Promise.resolve();
     const text = _textarea.value;
-    return Promise.resolve()
-      .then(() => _onSave(text))
+    // onSave is invoked SYNCHRONOUSLY so it reads the caller's current state
+    // before that state changes. content.js flushes right before it resets the
+    // viewing on navigation; deferring this call to a microtask would let the
+    // outgoing text be saved against the already-reset viewing.
+    let pending;
+    try {
+      pending = _onSave(text);
+    } catch (err) {
+      console.error('[ReflectTube] Panel save failed:', err);
+      _setStatus('Save failed');
+      return Promise.resolve();
+    }
+    return Promise.resolve(pending)
       .then((saved) => { if (saved) _setStatus('Saved'); })
       .catch((err) => {
         console.error('[ReflectTube] Panel save failed:', err);
@@ -111,8 +127,8 @@ const ReflectPanel = (() => {
     _apply();
   }
 
-  function open()   { _open = true;  _apply(); _persistOpen(); if (_textarea) _textarea.focus(); }
-  function close()  { _open = false; _apply(); _persistOpen(); }
+  function open()   { _userToggled = true; _open = true;  _apply(); _persistOpen(); if (_textarea) _textarea.focus(); }
+  function close()  { _userToggled = true; _open = false; _apply(); _persistOpen(); }
   function toggle() { if (_open) close(); else open(); }
   function isOpen() { return _open; }
 

@@ -15,7 +15,10 @@
 
 const { test, expect } = require('@playwright/test');
 const path = require('path');
-const { launchWithExtension, clearStorage, readStorage } = require('./helpers');
+const {
+  launchWithExtension, clearStorage, readStorage,
+  clearPanelState, openReflectPanel,
+} = require('./helpers');
 
 const MOCK_URL       = 'https://www.youtube.com/watch?v=reflecttube-test';
 const MOCK_HTML_PATH = path.join(__dirname, 'mock-youtube.html');
@@ -35,6 +38,7 @@ test.afterAll(async () => {
 
 test.beforeEach(async () => {
   await clearStorage(context);
+  await clearPanelState(context);
 });
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -314,6 +318,45 @@ test('entry saves with null transcript when capture fetch fails', async () => {
   expect(entries[0].transcript).toBeNull();
   expect(entries[0].site).toBe('youtube');
   expect(entries[0].exported).toBeUndefined();
+  await page.close();
+});
+
+// ── Live panel interaction with the end-of-video modal ───────────────────────
+
+test('modal is skipped when the panel already holds a reflection', async () => {
+  const page = await gotoMockVideo(context);
+
+  await openReflectPanel(page);
+  await page.fill('#reflecttube-panel-textarea', 'Already reflected while watching.');
+  await page.waitForTimeout(1200); // let the debounced autosave land
+
+  await fireVideoEnded(page);
+  await page.waitForTimeout(1000);
+
+  await expect(page.locator('#reflecttube-overlay')).toHaveCount(0);
+  const entries = await readStorage(context);
+  expect(entries).toHaveLength(1);
+  expect(entries[0].reflection_text).toBe('Already reflected while watching.');
+  expect(entries[0].skipped).toBe(false);
+  await page.close();
+});
+
+test('modal submit updates the panel-created entry rather than duplicating', async () => {
+  const page = await gotoMockVideo(context);
+
+  await openReflectPanel(page);
+  await page.fill('#reflecttube-panel-textarea', '   '); // keeps the modal eligible
+  await page.click('#reflecttube-panel-close');          // close the panel
+
+  await fireVideoEnded(page);
+  await waitForModal(page);
+  await page.fill('#reflecttube-textarea', 'Final reflection written in the modal.');
+  await page.click('#reflecttube-submit-btn');
+  await expect(page.locator('#reflecttube-overlay')).toBeHidden({ timeout: 6000 });
+
+  const entries = await readStorage(context);
+  expect(entries).toHaveLength(1);
+  expect(entries[0].reflection_text).toBe('Final reflection written in the modal.');
   await page.close();
 });
 

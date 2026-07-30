@@ -10,7 +10,10 @@
 
 const { test, expect } = require('@playwright/test');
 const path = require('path');
-const { launchWithExtension, clearStorage, readStorage } = require('./helpers');
+const {
+  launchWithExtension, clearStorage, readStorage,
+  clearPanelState, openReflectPanel,
+} = require('./helpers');
 
 const MOCK_URL       = 'https://www.youtube.com/watch?v=reflecttube-test';
 const MOCK_URL_2     = 'https://www.youtube.com/watch?v=second-video';
@@ -30,13 +33,6 @@ test.beforeEach(async () => {
   await clearStorage(context);
   await clearPanelState(context);
 });
-
-/** Reset the panel's open/closed preference between tests. */
-async function clearPanelState(ctx) {
-  const sw = ctx.serviceWorkers()[0];
-  await sw.evaluate(() => new Promise((resolve) =>
-    chrome.storage.local.remove(['reflecttube_panel_open'], resolve)));
-}
 
 /** Serve mock-youtube.html at a real youtube.com watch URL so scripts inject. */
 async function gotoMockWatch(ctx, url = MOCK_URL) {
@@ -111,5 +107,89 @@ test('close button closes the panel', async () => {
 
   await page.click('#reflecttube-panel-close');
   await expect(page.locator('#reflecttube-panel-textarea')).toBeHidden();
+  await page.close();
+});
+
+// ── Saving ───────────────────────────────────────────────────────────────────
+
+/** Wait until storage holds `n` entries (autosave is debounced). */
+async function waitForEntries(ctx, n, timeout = 6000) {
+  const deadline = Date.now() + timeout;
+  let entries = [];
+  while (Date.now() < deadline) {
+    entries = await readStorage(ctx);
+    if (entries.length === n) return entries;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`Expected ${n} entries, got ${entries.length}`);
+}
+
+test('typing in the panel creates one entry with the reflection', async () => {
+  const page = await gotoMockWatch(context);
+  await openReflectPanel(page);
+
+  await page.fill('#reflecttube-panel-textarea', 'Thinking about this as it plays.');
+
+  const entries = await waitForEntries(context, 1);
+  expect(entries[0].reflection_text).toBe('Thinking about this as it plays.');
+  expect(entries[0].skipped).toBe(false);
+  expect(entries[0].site).toBe('youtube');
+  expect(entries[0].video_url).toContain('youtube.com');
+  expect(entries[0].updated_at).toBeTruthy();
+  await expect(page.locator('#reflecttube-panel-status')).toHaveText('Saved');
+  await page.close();
+});
+
+test('a second edit updates the same entry instead of duplicating', async () => {
+  const page = await gotoMockWatch(context);
+  await openReflectPanel(page);
+
+  await page.fill('#reflecttube-panel-textarea', 'First pass at my thinking.');
+  const first = await waitForEntries(context, 1);
+
+  await page.fill('#reflecttube-panel-textarea', 'Revised and expanded thinking.');
+  await page.waitForTimeout(1200);
+
+  const after = await readStorage(context);
+  expect(after).toHaveLength(1);
+  expect(after[0].id).toBe(first[0].id);
+  expect(after[0].reflection_text).toBe('Revised and expanded thinking.');
+  await page.close();
+});
+
+test('whitespace-only text creates no entry', async () => {
+  const page = await gotoMockWatch(context);
+  await openReflectPanel(page);
+
+  await page.fill('#reflecttube-panel-textarea', '    ');
+  await page.waitForTimeout(1200);
+
+  expect(await readStorage(context)).toHaveLength(0);
+  await page.close();
+});
+
+test('a new viewing creates a separate entry and preserves the earlier one', async () => {
+  const page = await gotoMockWatch(context);
+  await openReflectPanel(page);
+
+  await page.fill('#reflecttube-panel-textarea', 'Reflection from the first viewing.');
+  const first = await waitForEntries(context, 1);
+
+  // SPA-navigate to a different video, then fire YouTube's own navigation
+  // event. page.evaluate runs in the main world, so the isolated world's
+  // history.pushState wrapper never sees it — but DOM events cross worlds.
+  await page.evaluate((url) => {
+    history.pushState({}, '', url);
+    document.dispatchEvent(new Event('yt-navigate-finish'));
+  }, MOCK_URL_2);
+  await expect(page.locator('#reflecttube-panel-textarea')).toHaveValue('');
+
+  await page.fill('#reflecttube-panel-textarea', 'Reflection from the second viewing.');
+  const both = await waitForEntries(context, 2);
+
+  const older = both.find((e) => e.id === first[0].id);
+  const newer = both.find((e) => e.id !== first[0].id);
+  expect(older.reflection_text).toBe('Reflection from the first viewing.');
+  expect(newer.reflection_text).toBe('Reflection from the second viewing.');
   await page.close();
 });
