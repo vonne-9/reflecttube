@@ -1,0 +1,107 @@
+/* panel.css — live reflection side panel and its toggle tab */
+
+:root {
+  --rt-panel-width: 340px;
+}
+
+#reflecttube-panel-tab {
+  position: fixed;
+  top: 50%;
+  right: 0;
+  transform: translateY(-50%);
+  z-index: 2147483000;
+  padding: 12px 6px;
+  border: none;
+  border-radius: 8px 0 0 8px;
+  background: #1f2937;
+  color: #f9fafb;
+  font: 600 11px/1.2 system-ui, -apple-system, sans-serif;
+  letter-spacing: 0.08em;
+  writing-mode: vertical-rl;
+  cursor: pointer;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  transition: right 0.15s ease;
+}
+
+#reflecttube-panel-tab:hover { background: #374151; }
+#reflecttube-panel-tab.rt-hidden { display: none; }
+
+/* While the panel is open the tab sits beside it, so it stays clickable
+   instead of being covered by the panel. */
+#reflecttube-panel-tab.rt-shifted {
+  right: var(--rt-panel-width);
+  border-radius: 8px 0 0 8px;
+}
+
+#reflecttube-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  width: var(--rt-panel-width);
+  max-width: 90vw;
+  height: 100vh;
+  z-index: 2147483001;
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+  box-sizing: border-box;
+  padding: 16px;
+  background: #111827;
+  color: #f9fafb;
+  font: 14px/1.5 system-ui, -apple-system, sans-serif;
+  box-shadow: -4px 0 24px rgba(0, 0, 0, 0.45);
+}
+
+#reflecttube-panel.rt-open { display: flex; }
+
+#reflecttube-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+#reflecttube-panel-brand {
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+#reflecttube-panel-close {
+  border: none;
+  background: transparent;
+  color: #9ca3af;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+#reflecttube-panel-close:hover { color: #f9fafb; }
+
+#reflecttube-panel-hint {
+  color: #9ca3af;
+  font-size: 12px;
+}
+
+#reflecttube-panel-textarea {
+  flex: 1;
+  min-height: 160px;
+  resize: none;
+  box-sizing: border-box;
+  padding: 10px;
+  border: 1px solid #374151;
+  border-radius: 8px;
+  background: #1f2937;
+  color: #f9fafb;
+  font: inherit;
+}
+
+#reflecttube-panel-textarea:focus {
+  outline: none;
+  border-color: #6366f1;
+}
+
+#reflecttube-panel-status {
+  min-height: 16px;
+  color: #10b981;
+  font-size: 12px;
+}

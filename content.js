@@ -29,6 +29,7 @@ const ReflectContent = (() => {
   let _pollTimer      = null;
   let _currentVideoId = null;
   let _capturePromise = null; // ReflectCapture result for the triggering video
+  let _panelReady     = false; // ReflectPanel initialised (YouTube only)
 
   // ── Site detection ──────────────────────────────────────────────────────────
 
@@ -66,10 +67,12 @@ const ReflectContent = (() => {
     if (!_isWatchPage()) {
       ReflectModal.hide();
       _triggered = false; _modalOpen = false; _triggeredId = null;
+      if (_panelReady) ReflectPanel.setVisible(false);
       return;
     }
 
     _currentVideoId = _getVideoId();
+    if (_panelReady) ReflectPanel.setVisible(true);
 
     if (!keepModal) {
       // Normal navigation with no open modal — reset everything
@@ -168,6 +171,11 @@ const ReflectContent = (() => {
   }
 
   // ── Event handlers ──────────────────────────────────────────────────────────
+
+  /** Persist the panel's text into the current viewing's entry. */
+  async function _handlePanelSave(text) {
+    return false; // wired to storage in the next task
+  }
 
   async function _handleSubmit(text, title, url) {
     const captured = await _withTimeout(_capturePromise, 4000);
@@ -277,9 +285,35 @@ const ReflectContent = (() => {
     });
   }
 
+  // ── Live reflection panel ───────────────────────────────────────────────────
+
+  /** Create the panel on YouTube only; Instagram keeps modal-only behaviour. */
+  function _initPanel() {
+    if (_panelReady || _getSite() !== 'youtube') return;
+    ReflectPanel.init({ onSave: _handlePanelSave });
+    _panelReady = true;
+  }
+
+  /** Alt+R toggles the panel, except while typing elsewhere on the page. */
+  function _onKeydown(e) {
+    if (!e.altKey || e.ctrlKey || e.metaKey) return;
+    if ((e.key || '').toLowerCase() !== 'r') return;
+    if (!_panelReady) return;
+    const t   = e.target;
+    const tag = t && t.tagName;
+    const inPanel = Boolean(t && t.closest && t.closest('#reflecttube-panel'));
+    const typing  = tag === 'INPUT' || tag === 'TEXTAREA' || Boolean(t && t.isContentEditable);
+    if (typing && !inPanel) return;
+    e.preventDefault();
+    ReflectPanel.toggle();
+  }
+
   // ── Initialisation ──────────────────────────────────────────────────────────
 
   function init() {
+    _initPanel();
+    document.addEventListener('keydown', _onKeydown, true);
+
     // YouTube fires this on every SPA navigation (most reliable)
     document.addEventListener('yt-navigate-finish', _onNavigation);
 

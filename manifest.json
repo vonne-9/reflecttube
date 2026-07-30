@@ -17,8 +17,8 @@
   "content_scripts": [
     {
       "matches": ["https://www.youtube.com/*", "https://www.instagram.com/*"],
-      "js": ["storage.js", "capture.js", "modal.js", "content.js"],
-      "css": ["modal.css"],
+      "js": ["storage.js", "capture.js", "panel.js", "modal.js", "content.js"],
+      "css": ["modal.css", "panel.css"],
       "run_at": "document_idle"
     }
   ],
