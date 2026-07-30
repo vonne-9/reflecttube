@@ -20,8 +20,8 @@ video (written live in the panel), the end-of-video modal is skipped.
 | Data model | The panel and modal edit one shared `reflection_text` on a single per-video entry. No notes array, no timestamps. |
 | Scope | YouTube only. Instagram keeps modal-only behavior, unchanged. |
 | Toggle | Floating tab pinned to the right edge of the watch page + `Alt+R` shortcut. Starts closed; remembers open/closed. |
-| Modal at video end | Skipped when the video's entry already has a non-empty reflection; shown as today otherwise. |
-| Re-watching a video | Updates the video's single record (keyed by video), never duplicates. |
+| Modal at video end | Skipped when the current viewing already has a non-empty reflection; shown as today otherwise. |
+| Entry identity | Per **viewing session**: all edits during one viewing (panel autosave + modal) update one entry; a later re-watch creates a new entry, leaving earlier ones intact. |
 | Post-sync edits | An entry edited after being synced re-syncs to the vault (via `updated_at`). |
 
 ## Architecture
@@ -29,14 +29,15 @@ video (written live in the panel), the end-of-video modal is skipped.
 ```
                     ┌───────────── content.js (orchestrator, YouTube+IG) ───────────┐
                     │  • owns <video>, navigation, end-of-video trigger              │
+                    │  • holds _currentEntryId (the current viewing's entry)          │
    panel.js ◀───────┤  • activates ReflectPanel only on YouTube                       │
- (ReflectPanel:     │  • at video end: skip modal if entry has a reflection           │
-  sidebar UI +      │  • modal submit/skip → ReflectStorage.setReflection(videoKey)   │
+ (ReflectPanel:     │  • at video end: skip modal if current viewing has a reflection │
+  sidebar UI +      │  • panel autosave + modal submit/skip → saveReflection(id, …)   │
   toggle tab)       └───────────────────────────────────────────────────────────────┘
         │                                   │
-        │ setReflection / getByVideoKey     │ setReflection / getByVideoKey
+        │ onSave(text)                      │ saveReflection(_currentEntryId, meta, …)
         ▼                                   ▼
-              storage.js (ReflectStorage — video-keyed upsert + write queue)
+              storage.js (ReflectStorage — id-based upsert + write queue)
                                    │
                                    ▼
                        chrome.storage.local  ──popup sync──▶ vault sources/*.md
@@ -54,37 +55,44 @@ Three units, each with one responsibility:
 
 ## 1. Data model
 
-One entry per video, keyed by a stable `video_key`. Existing fields unchanged;
-new fields additive:
+One entry per **viewing session** (not per video). Existing fields unchanged;
+one new field:
 
 ```js
 {
   id, video_url, video_title, watched_at, reflection_text, skipped,
   site, channel, description, transcript,          // existing
-  video_key: "youtube:<videoId>",                  // NEW — stable dedupe key
   updated_at: "<ISO timestamp>",                   // NEW — set on every mutation
 }
 ```
 
-- `video_key` = `"youtube:" + videoId` (the `v` query param). Both the panel
-  and the modal upsert the entry with this key, so live notes and the
-  end-of-video reflection converge on one record, and re-watching updates it
-  rather than duplicating.
+- **Identity is the entry's existing `id`.** `content.js` remembers the current
+  viewing's entry id in memory (`_currentEntryId`); the first save of a viewing
+  creates a new entry (fresh `id`), and every later save *of that viewing* —
+  panel autosave or the end-of-video modal — updates that same entry.
+- A **new viewing** (navigating to a watch page, including re-navigating to a
+  video you reflected on before) resets `_currentEntryId` to `null`, so the
+  next save creates a new entry. **Previous entries are never removed or
+  overwritten** — you accumulate a history of reflections per video.
 - `updated_at` is set whenever the entry is created or its reflection changes.
-- No `notes` array and no timestamps — the reflection is a single text field.
+- No `video_key`, no `notes` array, no timestamps — the reflection is a single
+  text field, and identity is per-session rather than per-video.
 
 ## 2. Storage (`storage.js`)
 
-`ReflectStorage` gains video-keyed operations and a write queue. All mutations
-go through a single in-module promise chain (`_queue`) so the panel's debounced
+`ReflectStorage` gains an id-based upsert and a write queue. All mutations go
+through a single in-module promise chain (`_queue`) so the panel's debounced
 autosaves and the modal submit cannot interleave get→set and lose data.
 
-- `getByVideoKey(videoKey)` → the entry or `null`.
-- `setReflection(videoKey, meta, { text, skipped })` — upsert: find the entry
-  by `video_key`; if absent, create one from `meta` (`video_url`,
-  `video_title`, `site`, and capture fields when provided); set
-  `reflection_text` / `skipped`; refresh `updated_at`; persist. Returns the
-  entry. `watched_at` is set once at creation and preserved on later updates.
+- `getById(id)` → the entry or `null`.
+- `saveReflection(id, meta, { text, skipped })` → the saved entry (including its
+  `id`). If `id` is null or not found, **create** a new entry: fresh `id`,
+  `watched_at` = now, fields from `meta` (`video_url`, `video_title`, `site`,
+  and capture fields when provided). If `id` matches an existing entry,
+  **update** it in place. Either way set `reflection_text` / `skipped` and
+  refresh `updated_at`. Because the caller passes `null` for a new viewing and
+  the returned `id` for subsequent saves of the same viewing, updates never
+  touch other entries and re-watches never overwrite prior ones.
 - Existing `save`, `getAll`, `clear` remain. `save` is reimplemented on top of
   the write queue (behavior unchanged) so all writers share one serialization
   point. `content.js` remains the sole writer of the reflections key.
@@ -95,35 +103,44 @@ null, which the wiki export already tolerates.
 
 ## 3. Panel (`panel.js` + `panel.css`)
 
-`ReflectPanel` exposes `init({ getReflection, onSave, isYouTube })`,
-`open()`, `close()`, `toggle()`, and `load(videoKey)`; `content.js` wires the
-callbacks.
+`ReflectPanel` exposes `init({ onSave })`, `open()`, `close()`, `toggle()`,
+and `setText(text)`; `content.js` wires the callback and drives `setText`.
 
 - **Toggle tab:** a small fixed tab on the right edge of the watch page. Click
   toggles the panel. `Alt+R` (content-script `keydown`, ignored while typing in
   other inputs) also toggles.
 - **Open/closed state:** persisted under its own key
   `reflecttube_panel_open` (content script sole writer); restored on load.
-- **Textarea:** prefilled via `getReflection(videoKey)` with the current
-  video's `reflection_text` (empty when none). Typing debounces ~500ms then
-  calls `onSave(text)`, which routes to `ReflectStorage.setReflection`. A
-  subtle "Saved" indicator confirms writes.
+- **Textarea:** shows the **current viewing's** in-progress reflection. On a
+  fresh viewing it is empty; `content.js` calls `setText('')` on navigation.
+  If the user reopens the panel within the same viewing, `content.js` calls
+  `setText` with the current entry's text so nothing typed is lost. Typing
+  debounces ~500ms then calls `onSave(text)`. A subtle "Saved" indicator
+  confirms writes.
 - **Panel is created only on YouTube watch pages.** On Instagram, `content.js`
   never calls `ReflectPanel.init`, so nothing renders and behavior is unchanged.
 
 ## 4. Navigation & modal interaction (`content.js`)
 
-- On SPA navigation to a new watch page, `content.js` calls
-  `ReflectPanel.load(newVideoKey)` so the textarea reflects the new video; the
-  open/closed state is preserved.
+- `content.js` holds `_currentEntryId` (the current viewing's entry id, or
+  `null`). `onSave(text)` calls
+  `ReflectStorage.saveReflection(_currentEntryId, meta, { text, skipped: false })`
+  and stores the returned `entry.id` back into `_currentEntryId`, so the first
+  keystroke of a viewing creates the entry and later keystrokes update it.
+- On SPA navigation to a new watch page, `content.js` resets
+  `_currentEntryId = null` and calls `ReflectPanel.setText('')`, so the next
+  viewing starts a fresh entry with a blank textarea; the open/closed state is
+  preserved. (An empty/whitespace `onSave` creates no entry — see error table.)
 - **End-of-video trigger:** in the `ended` handler, before showing the modal,
-  look up the current video's entry; if it has a non-empty `reflection_text`,
-  do **not** show the modal and do **not** write a skip entry — the reflection
-  is already captured. Otherwise, show the modal exactly as today.
+  check the current viewing: if `_currentEntryId` refers to an entry with a
+  non-empty `reflection_text`, do **not** show the modal and do **not** write a
+  skip entry — the reflection is already captured. Otherwise, show the modal
+  exactly as today.
 - **Modal submit/skip:** replace the current "build new entry + `save`" with
-  `ReflectStorage.setReflection(videoKey, meta, { text, skipped })`, so the
-  modal converges on the same per-video record. Capture (`_capturePromise`)
-  still resolves at submit time and its fields are passed in `meta`.
+  `ReflectStorage.saveReflection(_currentEntryId, meta, { text, skipped })`, so
+  the modal updates the current viewing's entry (creating it if the user never
+  typed in the panel). Capture (`_capturePromise`) still resolves at submit
+  time and its fields are passed in `meta`.
 
 ## 5. Popup re-sync (`popup.js`, `wiki.js`)
 
@@ -145,8 +162,8 @@ state must track *when* each entry was last synced, not merely whether:
   Re-syncing overwrites the same `sources/*.md` filename (already idempotent).
 
 No data migration: the extension is unreleased. Any pre-existing entry lacks
-`video_key`/`updated_at`; it still lists and exports (treated as pending on
-first sync), and gains the fields the next time it is written.
+`updated_at`; it still lists and exports (treated as pending on first sync),
+and gains the field the next time it is written.
 
 ## 6. Manifest
 
@@ -160,25 +177,29 @@ matches both sites; the panel simply isn't activated on Instagram.
 | --- | --- |
 | Rapid autosaves | Serialized through the storage write queue; last write wins, none lost. |
 | Panel open with no `videoId` yet (page still loading) | Textarea disabled/empty until the video is identified; no entry created until the user types. |
-| User types then navigates away before debounce fires | Autosave is flushed on navigation and on `visibilitychange`/`pagehide`. |
-| Empty reflection in panel | No entry created for empty text; a video with only whitespace typed does not suppress the end-of-video modal. |
+| User types then navigates away before debounce fires | Autosave is flushed on navigation and on `visibilitychange`/`pagehide` (into the current viewing's entry, before `_currentEntryId` resets). |
+| Empty reflection in panel | Whitespace-only `onSave` creates no entry and leaves `_currentEntryId` null, so the end-of-video modal is **not** suppressed. |
+| Re-navigating to a video already reflected on | `_currentEntryId` resets to null → a new entry is created; the earlier entry is untouched. |
 | Instagram | Panel never initializes; modal path unchanged. |
 
 ## 8. Testing (Playwright, existing headless harness)
 
 - Panel opens/closes via the toggle tab and via `Alt+R`; starts closed;
   open/closed state persists across a reload.
-- Typing in the panel creates/updates one entry under the correct `video_key`
-  with the typed `reflection_text` and a fresh `updated_at`; a second edit
-  updates the same entry (no duplicate).
-- Navigating to a new mock video reloads the textarea with that video's
-  reflection (empty when none).
+- Typing in the panel creates exactly one entry with the typed
+  `reflection_text` and a fresh `updated_at`; a second edit within the same
+  viewing updates that same entry (no duplicate).
+- Navigating to a new mock video blanks the textarea and resets the viewing;
+  the next edit creates a **separate** entry — the earlier entry still exists
+  with its original text (re-watch preserves history).
 - Video `ended` with a non-empty panel reflection does **not** show the modal
   and creates no skip entry; `ended` with no reflection **does** show the modal
   (existing behavior preserved).
-- Modal submit upserts by `video_key` (re-watch + submit does not duplicate).
-- `storage.js`: concurrent `setReflection` calls serialize without loss;
-  `getByVideoKey` round-trips.
+- Modal submit updates the current viewing's entry (the one the panel created);
+  it does not create a duplicate.
+- `storage.js`: concurrent `saveReflection` calls serialize without loss;
+  `saveReflection(null, …)` creates and returns a new id; `saveReflection(id, …)`
+  updates in place; `getById` round-trips.
 - Instagram mock: no panel/tab rendered; modal still fires on `ended`.
 - `popup`/`wiki`: pending predicate uses the `updated_at` map — an entry synced
   then edited is pending again; `markExported` records `updated_at`.
