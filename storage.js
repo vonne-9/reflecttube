@@ -60,10 +60,15 @@ const ReflectStorage = (() => {
   /**
    * Create or update a single entry; returns the saved entry (with its id).
    *
-   * id null/unknown → create a new entry (fresh id, watched_at = now).
    * id found        → update that entry in place. Other entries are never
    *                   touched, so a new viewing of the same video creates a
    *                   new entry and earlier reflections are preserved.
+   * id null/unknown → fall back to meta.viewing_token, then create.
+   *
+   * The token lookup is what makes "one entry per viewing" hold even when two
+   * callers race: both may still be holding a null id (neither's write has
+   * resolved yet), but the lookup happens inside this serialized queue, so the
+   * second call finds the entry the first just created and updates it.
    *
    * meta fields are filled in when provided (capture data arrives with the
    * modal, after the panel may already have created the entry).
@@ -71,14 +76,19 @@ const ReflectStorage = (() => {
   function saveReflection(id, meta, { text, skipped }) {
     return _enqueue(async () => {
       const entries = await _read();
-      const idx = id ? entries.findIndex((e) => e.id === id) : -1;
       const now = new Date().toISOString();
       const m = meta || {};
+
+      let idx = id ? entries.findIndex((e) => e.id === id) : -1;
+      if (idx === -1 && m.viewing_token) {
+        idx = entries.findIndex((e) => e.viewing_token === m.viewing_token);
+      }
 
       let entry;
       if (idx === -1) {
         entry = {
           id:              _uuid(),
+          viewing_token:   m.viewing_token || null,
           video_url:       null,
           video_title:     null,
           watched_at:      now,

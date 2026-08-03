@@ -32,6 +32,16 @@ const ReflectContent = (() => {
   let _panelReady     = false; // ReflectPanel initialised (YouTube only)
   let _currentEntryId = null;  // entry for the current viewing session
   let _viewingSeq     = 0;     // increments per navigation; guards late saves
+  let _viewingToken   = null;  // identifies the viewing to storage (see below)
+  // The URL/title this viewing is about. Held separately from location.href
+  // because a flush runs *after* the page has navigated away, and the entry
+  // must stay filed under the video it was actually written about.
+  let _viewingUrl     = null;
+  let _viewingTitle   = null;
+
+  // Distinguishes this page's viewings from those of any earlier page load,
+  // since entries persist and _viewingSeq restarts at 0 on every load.
+  const _pageNonce = Math.random().toString(36).slice(2, 10);
 
   // ── Site detection ──────────────────────────────────────────────────────────
 
@@ -69,6 +79,7 @@ const ReflectContent = (() => {
     // Flush the outgoing viewing's text BEFORE the viewing id resets.
     if (_panelReady) ReflectPanel.flush();
     _viewingSeq += 1;
+    _viewingToken = `${_pageNonce}:${_viewingSeq}`;
     _currentEntryId = null;
     if (_panelReady) ReflectPanel.setText('');
 
@@ -80,6 +91,9 @@ const ReflectContent = (() => {
     }
 
     _currentVideoId = _getVideoId();
+    // Pin this viewing's identity now, while the page really is on this video.
+    _viewingUrl   = location.href;
+    _viewingTitle = _resolveTitle();
     if (_panelReady) ReflectPanel.setVisible(true);
 
     if (!keepModal) {
@@ -198,7 +212,11 @@ const ReflectContent = (() => {
     // survives a navigation (so an auto-advance can't dismiss it), so by the
     // time it is submitted the current viewing may already be a different
     // video — its save must not touch that viewing's entry.
-    const viewing = { seq: _viewingSeq, entryId: _currentEntryId };
+    const viewing = {
+      seq:     _viewingSeq,
+      entryId: _currentEntryId,
+      token:   _viewingToken,
+    };
 
     ReflectModal.show({
       title,
@@ -217,12 +235,27 @@ const ReflectContent = (() => {
    */
   async function _handlePanelSave(text) {
     const trimmed = (text || '').trim();
-    if (!trimmed) return false; // never create an entry for empty text
-    const seq = _viewingSeq;    // captured synchronously
+    // Nothing typed and nothing saved yet — don't create an empty entry.
+    // But once an entry exists, an emptied textarea must clear it, or storage
+    // would keep text the user visibly deleted (and keep suppressing the modal).
+    if (!trimmed && !_currentEntryId) return false;
+    // Captured synchronously: flush() is called right before _onNavigation
+    // resets these, so the outgoing viewing's values must be read here.
+    const seq   = _viewingSeq;
+    const id    = _currentEntryId;
+    const token = _viewingToken;
+    const url   = _viewingUrl || location.href;
+    // Only trust the DOM's title while the page is still showing this viewing;
+    // during a flush-on-navigation it already describes the next video.
+    if (location.href === url) {
+      const fresh = _resolveTitle();
+      if (fresh) _viewingTitle = fresh;
+    }
+    const title = _viewingTitle || _resolveTitle();
     try {
       const entry = await ReflectStorage.saveReflection(
-        _currentEntryId,
-        _buildMeta({ title: _resolveTitle(), url: location.href }),
+        id,
+        _buildMeta({ title, url, token }),
         { text: trimmed, skipped: false }
       );
       // Ignore a late save that resolved after navigating to a new viewing.
@@ -251,7 +284,7 @@ const ReflectContent = (() => {
     try {
       const entry = await ReflectStorage.saveReflection(
         viewing.entryId,
-        _buildMeta({ title, url, captured }),
+        _buildMeta({ title, url, captured, token: viewing.token }),
         { text, skipped }
       );
       // Only adopt this entry as the live one while we are still on the same
@@ -294,15 +327,16 @@ const ReflectContent = (() => {
 
   // ── Helpers ─────────────────────────────────────────────────────────────────
 
-  function _buildMeta({ title, url, captured }) {
+  function _buildMeta({ title, url, captured, token }) {
     const c = captured || {};
     return {
-      video_url:   url,
-      video_title: title,
-      site:        c.site || _getSite(),
-      channel:     c.channel,
-      description: c.description,
-      transcript:  c.transcript,
+      viewing_token: token,
+      video_url:     url,
+      video_title:   title,
+      site:          c.site || _getSite(),
+      channel:       c.channel,
+      description:   c.description,
+      transcript:    c.transcript,
     };
   }
 

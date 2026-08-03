@@ -168,6 +168,56 @@ test('whitespace-only text creates no entry', async () => {
   await page.close();
 });
 
+test('two flush triggers in one task still produce a single entry', async () => {
+  // "ended" and "pagehide" both flush the panel. If they run before the first
+  // save resolves, both would see no entry id yet and create one — two entries
+  // for one viewing. Storage serializes the writes but the create-vs-update
+  // decision happens in the caller, so the invariant has to hold there too.
+  const page = await gotoMockWatch(context);
+  await page.waitForSelector('[data-rt-ready]', { timeout: 10_000 });
+  await openReflectPanel(page);
+
+  await page.fill('#reflecttube-panel-textarea', 'One viewing, one entry please.');
+
+  // Fire both flush triggers in the same task, before the 500ms debounce
+  await page.evaluate(() => {
+    document.querySelector('video').dispatchEvent(new Event('ended', { bubbles: true }));
+    window.dispatchEvent(new Event('pagehide'));
+  });
+
+  await page.waitForTimeout(1500);
+  const entries = await readStorage(context);
+  expect(entries).toHaveLength(1);
+  expect(entries[0].reflection_text).toBe('One viewing, one entry please.');
+  await page.close();
+});
+
+test('clearing the panel text clears the saved reflection', async () => {
+  const page = await gotoMockWatch(context);
+  await page.waitForSelector('[data-rt-ready]', { timeout: 10_000 });
+  await openReflectPanel(page);
+
+  await page.fill('#reflecttube-panel-textarea', 'Something I will change my mind about.');
+  await waitForEntries(context, 1);
+
+  // Erase it — storage must not keep the stale text
+  await page.fill('#reflecttube-panel-textarea', '');
+  await page.waitForTimeout(1200);
+
+  const entries = await readStorage(context);
+  expect(entries).toHaveLength(1);
+  expect(entries[0].reflection_text).toBe('');
+
+  // …and the end-of-video modal should still appear, since nothing is written
+  await page.click('#reflecttube-panel-close');
+  await page.evaluate(() => {
+    document.querySelector('video').dispatchEvent(new Event('ended', { bubbles: true }));
+  });
+  await page.waitForSelector('#reflecttube-overlay', { timeout: 6000 });
+  await expect(page.locator('#reflecttube-overlay')).toBeVisible();
+  await page.close();
+});
+
 test('a modal submitted after navigating away does not capture the new viewing', async () => {
   // The modal deliberately stays open across a navigation (so an auto-advance
   // can't dismiss it). Its save must belong to the viewing that triggered it
@@ -203,6 +253,31 @@ test('a modal submitted after navigating away does not capture the new viewing',
   const forB = entries.find((e) => e.video_url.includes('second-video'));
   expect(forA.reflection_text).toBe('Reflection that belongs to video A.');
   expect(forB.reflection_text).toBe('Reflection that belongs to video B.');
+  await page.close();
+});
+
+test('text flushed on navigation keeps the video it was written about', async () => {
+  // Navigating flushes the outgoing viewing's pending text. location.href has
+  // already advanced by then, so the save must use the viewing's own URL —
+  // otherwise the reflection is filed under the *next* video.
+  const page = await gotoMockWatch(context);
+  await openReflectPanel(page);
+
+  await page.fill('#reflecttube-panel-textarea', 'A thought about the first video.');
+  await waitForEntries(context, 1);
+
+  // Type more, leaving the debounce pending, then navigate
+  await page.fill('#reflecttube-panel-textarea', 'A fuller thought about the first video.');
+  await page.evaluate((url) => {
+    history.pushState({}, '', url);
+    document.dispatchEvent(new Event('yt-navigate-finish'));
+  }, MOCK_URL_2);
+  await page.waitForTimeout(800);
+
+  const entries = await readStorage(context);
+  expect(entries).toHaveLength(1);
+  expect(entries[0].reflection_text).toBe('A fuller thought about the first video.');
+  expect(entries[0].video_url).toContain('reflecttube-test'); // NOT second-video
   await page.close();
 });
 
