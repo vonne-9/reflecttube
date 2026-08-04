@@ -14,7 +14,11 @@ const STORAGE_KEY    = 'reflecttube_reflections';
  * Returns { context, extensionId }.
  */
 async function launchWithExtension() {
-  const userDataDir = require('os').tmpdir() + '/reflecttube-pw-' + Date.now();
+  // The profile dir must be unique per launch: two spec files starting in the
+  // same millisecond would otherwise share it and Chromium aborts with
+  // "profile is already in use" (SingletonLock). Include pid + randomness.
+  const unique = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const userDataDir = path.join(require('os').tmpdir(), `reflecttube-pw-${unique}`);
 
   const context = await chromium.launchPersistentContext(userDataDir, {
     // Extensions require full Chromium ("new headless"); the default
@@ -85,6 +89,35 @@ async function clearStorage(context) {
   );
 }
 
+const PANEL_OPEN_KEY = 'reflecttube_panel_open';
+
+/**
+ * Reset the live panel's open/closed preference so tests are order-independent
+ * (a test that leaves the panel open would otherwise change what a later
+ * test's tab click does).
+ */
+async function clearPanelState(context) {
+  const sw = context.serviceWorkers()[0];
+  await sw.evaluate(
+    (key) => new Promise((resolve) => chrome.storage.local.remove([key], resolve)),
+    PANEL_OPEN_KEY
+  );
+}
+
+/**
+ * Open the live reflection panel deterministically: wait for ReflectPanel to
+ * publish its state, then click the tab only if it is still closed (the
+ * open/closed preference is restored asynchronously, so a blind toggle can
+ * race that restore and close the panel instead of opening it).
+ */
+async function openReflectPanel(page) {
+  await page.waitForSelector('[data-rt-panel]', { timeout: 10_000 });
+  if ((await page.getAttribute('html', 'data-rt-panel')) !== 'open') {
+    await page.click('#reflecttube-panel-tab');
+  }
+  await page.waitForSelector('#reflecttube-panel.rt-open', { timeout: 5000 });
+}
+
 /** Build a realistic test reflection entry. */
 function makeEntry(overrides = {}) {
   return {
@@ -98,4 +131,7 @@ function makeEntry(overrides = {}) {
   };
 }
 
-module.exports = { launchWithExtension, openPopup, seedStorage, readStorage, clearStorage, makeEntry };
+module.exports = {
+  launchWithExtension, openPopup, seedStorage, readStorage, clearStorage,
+  clearPanelState, openReflectPanel, makeEntry,
+};

@@ -29,6 +29,19 @@ const ReflectContent = (() => {
   let _pollTimer      = null;
   let _currentVideoId = null;
   let _capturePromise = null; // ReflectCapture result for the triggering video
+  let _panelReady     = false; // ReflectPanel initialised (YouTube only)
+  let _currentEntryId = null;  // entry for the current viewing session
+  let _viewingSeq     = 0;     // increments per navigation; guards late saves
+  let _viewingToken   = null;  // identifies the viewing to storage (see below)
+  // The URL/title this viewing is about. Held separately from location.href
+  // because a flush runs *after* the page has navigated away, and the entry
+  // must stay filed under the video it was actually written about.
+  let _viewingUrl     = null;
+  let _viewingTitle   = null;
+
+  // Distinguishes this page's viewings from those of any earlier page load,
+  // since entries persist and _viewingSeq restarts at 0 on every load.
+  const _pageNonce = Math.random().toString(36).slice(2, 10);
 
   // ── Site detection ──────────────────────────────────────────────────────────
 
@@ -63,13 +76,25 @@ const ReflectContent = (() => {
     const keepModal = _modalOpen;
     _teardown();
 
+    // Flush the outgoing viewing's text BEFORE the viewing id resets.
+    if (_panelReady) ReflectPanel.flush();
+    _viewingSeq += 1;
+    _viewingToken = `${_pageNonce}:${_viewingSeq}`;
+    _currentEntryId = null;
+    if (_panelReady) ReflectPanel.setText('');
+
     if (!_isWatchPage()) {
       ReflectModal.hide();
       _triggered = false; _modalOpen = false; _triggeredId = null;
+      if (_panelReady) ReflectPanel.setVisible(false);
       return;
     }
 
     _currentVideoId = _getVideoId();
+    // Pin this viewing's identity now, while the page really is on this video.
+    _viewingUrl   = location.href;
+    _viewingTitle = _resolveTitle();
+    if (_panelReady) ReflectPanel.setVisible(true);
 
     if (!keepModal) {
       // Normal navigation with no open modal — reset everything
@@ -136,8 +161,32 @@ const ReflectContent = (() => {
 
   // ── Watch-time tracking ─────────────────────────────────────────────────────
 
-  function _onEnded() {
+  async function _onEnded() {
+    if (_triggered) return;
+    // These awaits mean navigation can happen mid-check; bail if it does so we
+    // never open a modal for a video the user has already left.
+    const seq = _viewingSeq;
+    // Land any in-flight panel text first, then decide.
+    if (_panelReady) await ReflectPanel.flush();
+    if (seq !== _viewingSeq) return;
+    const already = await _hasReflection();
+    if (seq !== _viewingSeq) return;
+    if (already) {
+      _triggered = true; // reflection already captured live — no modal
+      return;
+    }
     if (!_triggered) _trigger();
+  }
+
+  /** True when the current viewing's entry already holds a reflection. */
+  async function _hasReflection() {
+    if (!_currentEntryId) return false;
+    try {
+      const entry = await ReflectStorage.getById(_currentEntryId);
+      return Boolean(entry && entry.reflection_text && entry.reflection_text.trim());
+    } catch (err) {
+      return false;
+    }
   }
 
   // ── Modal trigger ───────────────────────────────────────────────────────────
@@ -159,36 +208,91 @@ const ReflectContent = (() => {
     const title = _resolveTitle();
     const url   = location.href;
 
+    // Bind this modal to the viewing that opened it. The modal deliberately
+    // survives a navigation (so an auto-advance can't dismiss it), so by the
+    // time it is submitted the current viewing may already be a different
+    // video — its save must not touch that viewing's entry.
+    const viewing = {
+      seq:     _viewingSeq,
+      entryId: _currentEntryId,
+      token:   _viewingToken,
+    };
+
     ReflectModal.show({
       title,
       url,
-      onSubmit: (text) => _handleSubmit(text, title, url),
-      onSkip:   ()     => _handleSkip(title, url),
+      onSubmit: (text) => _handleSubmit(text, title, url, viewing),
+      onSkip:   ()     => _handleSkip(title, url, viewing),
     });
   }
 
   // ── Event handlers ──────────────────────────────────────────────────────────
 
-  async function _handleSubmit(text, title, url) {
-    const captured = await _withTimeout(_capturePromise, 4000);
-    const entry = _buildEntry({ title, url, text, skipped: false, captured });
-    try {
-      await ReflectStorage.save(entry);
-    } catch (err) {
-      console.error('[ReflectTube] Failed to save reflection:', err);
+  /**
+   * Persist the panel's text into the current viewing's entry.
+   * Returns true when something was saved. The first non-empty save of a
+   * viewing creates the entry; later saves update it.
+   */
+  async function _handlePanelSave(text) {
+    const trimmed = (text || '').trim();
+    // Nothing typed and nothing saved yet — don't create an empty entry.
+    // But once an entry exists, an emptied textarea must clear it, or storage
+    // would keep text the user visibly deleted (and keep suppressing the modal).
+    if (!trimmed && !_currentEntryId) return false;
+    // Captured synchronously: flush() is called right before _onNavigation
+    // resets these, so the outgoing viewing's values must be read here.
+    const seq   = _viewingSeq;
+    const id    = _currentEntryId;
+    const token = _viewingToken;
+    const url   = _viewingUrl || location.href;
+    // Only trust the DOM's title while the page is still showing this viewing;
+    // during a flush-on-navigation it already describes the next video.
+    if (location.href === url) {
+      const fresh = _resolveTitle();
+      if (fresh) _viewingTitle = fresh;
     }
+    const title = _viewingTitle || _resolveTitle();
+    try {
+      const entry = await ReflectStorage.saveReflection(
+        id,
+        _buildMeta({ title, url, token }),
+        { text: trimmed, skipped: false }
+      );
+      // Ignore a late save that resolved after navigating to a new viewing.
+      if (seq === _viewingSeq) _currentEntryId = entry.id;
+      return true;
+    } catch (err) {
+      console.error('[ReflectTube] Failed to save panel reflection:', err);
+      return false;
+    }
+  }
+
+  async function _handleSubmit(text, title, url, viewing) {
+    const captured = await _withTimeout(_capturePromise, 4000);
+    await _persistReflection({ title, url, text, skipped: false, captured, viewing });
     _afterModal();
   }
 
-  async function _handleSkip(title, url) {
+  async function _handleSkip(title, url, viewing) {
     const captured = await _withTimeout(_capturePromise, 4000);
-    const entry = _buildEntry({ title, url, text: null, skipped: true, captured });
-    try {
-      await ReflectStorage.save(entry);
-    } catch (err) {
-      console.error('[ReflectTube] Failed to save skip entry:', err);
-    }
+    await _persistReflection({ title, url, text: null, skipped: true, captured, viewing });
     _afterModal();
+  }
+
+  /** Upsert the entry of the viewing whose modal this was. */
+  async function _persistReflection({ title, url, text, skipped, captured, viewing }) {
+    try {
+      const entry = await ReflectStorage.saveReflection(
+        viewing.entryId,
+        _buildMeta({ title, url, captured, token: viewing.token }),
+        { text, skipped }
+      );
+      // Only adopt this entry as the live one while we are still on the same
+      // viewing; otherwise a later panel edit would overwrite this reflection.
+      if (viewing.seq === _viewingSeq) _currentEntryId = entry.id;
+    } catch (err) {
+      console.error('[ReflectTube] Failed to save reflection:', err);
+    }
   }
 
   /** Resolve with the promise's value, or null after ms — saving never blocks on capture. */
@@ -223,19 +327,16 @@ const ReflectContent = (() => {
 
   // ── Helpers ─────────────────────────────────────────────────────────────────
 
-  function _buildEntry({ title, url, text, skipped, captured }) {
+  function _buildMeta({ title, url, captured, token }) {
     const c = captured || {};
     return {
-      id:              _uuid(),
-      video_url:       url,
-      video_title:     title,
-      watched_at:      new Date().toISOString(),
-      reflection_text: text,
-      skipped,
-      site:            c.site || _getSite(),
-      channel:         c.channel     != null ? c.channel     : null,
-      description:     c.description != null ? c.description : null,
-      transcript:      c.transcript  != null ? c.transcript  : null,
+      viewing_token: token,
+      video_url:     url,
+      video_title:   title,
+      site:          c.site || _getSite(),
+      channel:       c.channel,
+      description:   c.description,
+      transcript:    c.transcript,
     };
   }
 
@@ -265,21 +366,41 @@ const ReflectContent = (() => {
     return document.title || 'Unknown Video';
   }
 
-  function _uuid() {
-    // crypto.randomUUID is available in secure contexts (HTTPS) since Chrome 92
-    if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-      return crypto.randomUUID();
-    }
-    // Fallback for edge cases
-    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-      const r = (Math.random() * 16) | 0;
-      return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
-    });
+  // ── Live reflection panel ───────────────────────────────────────────────────
+
+  /** Create the panel on YouTube only; Instagram keeps modal-only behaviour. */
+  function _initPanel() {
+    if (_panelReady || _getSite() !== 'youtube') return;
+    ReflectPanel.init({ onSave: _handlePanelSave });
+    _panelReady = true;
+  }
+
+  /** Alt+R toggles the panel, except while typing elsewhere on the page. */
+  function _onKeydown(e) {
+    if (!e.altKey || e.ctrlKey || e.metaKey) return;
+    if ((e.key || '').toLowerCase() !== 'r') return;
+    if (!_panelReady) return;
+    const t   = e.target;
+    const tag = t && t.tagName;
+    const inPanel = Boolean(t && t.closest && t.closest('#reflecttube-panel'));
+    const typing  = tag === 'INPUT' || tag === 'TEXTAREA' || Boolean(t && t.isContentEditable);
+    if (typing && !inPanel) return;
+    e.preventDefault();
+    ReflectPanel.toggle();
   }
 
   // ── Initialisation ──────────────────────────────────────────────────────────
 
   function init() {
+    _initPanel();
+    document.addEventListener('keydown', _onKeydown, true);
+
+    // Don't lose text typed just before the tab is hidden or unloaded.
+    window.addEventListener('pagehide', () => { if (_panelReady) ReflectPanel.flush(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && _panelReady) ReflectPanel.flush();
+    });
+
     // YouTube fires this on every SPA navigation (most reliable)
     document.addEventListener('yt-navigate-finish', _onNavigation);
 

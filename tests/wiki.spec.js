@@ -29,7 +29,7 @@ test.afterAll(async () => {
 
 test.beforeEach(async () => {
   await clearStorage(context);
-  await seedExportedIds(context, []); // clearStorage only clears the reflections key
+  await seedExported(context, {}); // clearStorage only clears the reflections key
 });
 
 /** Entry with the new capture fields, pending export by default. */
@@ -39,17 +39,21 @@ function makeWikiEntry(overrides = {}) {
     channel:     'Mock Channel',
     description: 'A mock description.',
     transcript:  'A mock transcript of the whole video.',
+    updated_at:  '2026-07-01T10:00:00.000Z',
     ...overrides,
   });
 }
 
-/** Seed the popup-owned exported-ids key via the service worker. */
-async function seedExportedIds(context, ids) {
+/**
+ * Seed the popup-owned exported-state map ({id: updated_at}) via the service
+ * worker. The updated_at value is what makes an edited entry pending again.
+ */
+async function seedExported(context, map) {
   const sw = context.serviceWorkers()[0];
   await sw.evaluate(
-    (ids) => new Promise((res) =>
-      chrome.storage.local.set({ reflecttube_exported_ids: ids }, res)),
-    ids
+    (m) => new Promise((res) =>
+      chrome.storage.local.set({ reflecttube_exported_ids: m }, res)),
+    map
   );
 }
 
@@ -311,10 +315,11 @@ test('popup auto-syncs pending sources on open when permission granted', async (
   expect(fs['sources/2026-07-05-auto-synced.md']).toContain('Auto Synced');
   expect(fs['CLAUDE.md']).toContain('ReflectTube Wiki — Schema');
 
-  const exportedIds = await page.evaluate(() =>
+  const exported = await page.evaluate(() =>
     new Promise((res) =>
-      chrome.storage.local.get(['reflecttube_exported_ids'], (r) => res(r.reflecttube_exported_ids || []))));
-  expect(exportedIds).toContain(entry.id);
+      chrome.storage.local.get(['reflecttube_exported_ids'], (r) => res(r.reflecttube_exported_ids || {}))));
+  expect(Object.keys(exported)).toContain(entry.id);
+  expect(exported[entry.id]).toBe(entry.updated_at);
 
   await expect(page.locator('#wiki-pending')).toHaveText('Wiki up to date');
   await page.close();
@@ -337,7 +342,8 @@ test('Sync to wiki button syncs and reports; second click says nothing to sync',
   const manualOne = makeWikiEntry({ video_title: 'Manual One', watched_at: '2026-07-06T10:00:00Z' });
   const manualTwo = makeWikiEntry({ video_title: 'Manual Two', watched_at: '2026-07-07T10:00:00Z' });
   await seedStorage(context, [manualOne, manualTwo]);
-  await seedExportedIds(context, [manualOne.id]); // Manual One is already exported
+  // Manual One is already exported at its current updated_at
+  await seedExported(context, { [manualOne.id]: manualOne.updated_at });
 
   const page = await openPopupWithFsMock(context, extensionId);
   // Auto-sync already ran for the pending entry on open; wait for it
@@ -351,6 +357,38 @@ test('Sync to wiki button syncs and reports; second click says nothing to sync',
   // Only the pending entry was written; the already-exported one was not re-exported
   expect(sourceFiles).toEqual(['sources/2026-07-07-manual-two.md']);
   await page.close();
+});
+
+test('an entry edited after syncing is pending again and re-syncs', async () => {
+  const entry = makeWikiEntry({
+    video_title:     'Edited Later',
+    watched_at:      '2026-07-08T10:00:00Z',
+    reflection_text: 'First version of my reflection.',
+    updated_at:      '2026-07-08T10:00:00.000Z',
+  });
+  await seedStorage(context, [entry]);
+  await seedExported(context, { [entry.id]: entry.updated_at });
+
+  // Already synced at this updated_at → nothing pending
+  const page = await openPopupWithFsMock(context, extensionId);
+  await expect(page.locator('#wiki-pending')).toHaveText('Wiki up to date');
+  await page.close();
+
+  // Simulate a panel edit: new text, newer updated_at
+  await seedStorage(context, [{
+    ...entry,
+    reflection_text: 'Second version, edited in the panel.',
+    updated_at:      '2026-07-08T12:00:00.000Z',
+  }]);
+
+  const page2 = await openPopupWithFsMock(context, extensionId);
+  await expect(page2.locator('.toast')).toContainText('Synced 1 source');
+
+  const fs = await readFs(page2);
+  expect(fs['sources/2026-07-08-edited-later.md'])
+    .toContain('Second version, edited in the panel.');
+  await expect(page2.locator('#wiki-pending')).toHaveText('Wiki up to date');
+  await page2.close();
 });
 
 test('wiki bar is hidden when no vault is connected', async () => {

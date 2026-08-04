@@ -111,28 +111,49 @@ function clearAllReflections() {
   });
 }
 
-/** Ids of entries already written to the wiki, as a Set. */
-function getExportedIds() {
+/**
+ * Map of entry id → the entry's updated_at at the time it was last synced.
+ * Tracking *when* (not merely whether) lets an entry edited after syncing —
+ * e.g. in the live panel — be picked up again.
+ */
+function getExportedMap() {
   return new Promise((resolve) => {
     chrome.storage.local.get([EXPORTED_KEY], (result) => {
-      resolve(new Set(result[EXPORTED_KEY] || []));
+      resolve(_asExportedMap(result[EXPORTED_KEY]));
     });
   });
 }
 
+/** Read the stored value, tolerating the older array-of-ids format. */
+function _asExportedMap(raw) {
+  if (Array.isArray(raw)) {
+    const map = {};
+    raw.forEach((id) => { map[id] = null; });
+    return map;
+  }
+  return raw || {};
+}
+
+/** An entry needs syncing when it was never synced, or changed since. */
+function isPending(entry, exported) {
+  if (!(entry.id in exported)) return true;
+  return exported[entry.id] !== (entry.updated_at || null);
+}
+
 /**
- * Record that an entry has been written to the wiki.
+ * Record that an entry has been written to the wiki, at the updated_at it had.
  * Writes only EXPORTED_KEY — the popup is its sole writer — and never
  * rewrites the reflections array, so it cannot race the content script's
  * appends to STORAGE_KEY.
  */
-function markExported(id) {
+function markExported(id, updatedAt) {
   return new Promise((resolve, reject) => {
     chrome.storage.local.get([EXPORTED_KEY], (result) => {
-      const ids = result[EXPORTED_KEY] || [];
-      if (ids.includes(id)) return resolve();
-      ids.push(id);
-      chrome.storage.local.set({ [EXPORTED_KEY]: ids }, () => {
+      const map   = _asExportedMap(result[EXPORTED_KEY]);
+      const value = updatedAt || null;
+      if (id in map && map[id] === value) return resolve();
+      map[id] = value;
+      chrome.storage.local.set({ [EXPORTED_KEY]: map }, () => {
         if (chrome.runtime.lastError) reject(chrome.runtime.lastError);
         else resolve();
       });
@@ -219,11 +240,11 @@ let _syncing = false;
 
 /** Count of entries not yet written to the wiki. */
 async function getPendingCount() {
-  const [reflections, exportedIds] = await Promise.all([
+  const [reflections, exported] = await Promise.all([
     getAllReflections(),
-    getExportedIds(),
+    getExportedMap(),
   ]);
-  return reflections.filter((e) => !exportedIds.has(e.id)).length;
+  return reflections.filter((e) => isPending(e, exported)).length;
 }
 
 function updateWikiBar(pendingCount) {
@@ -257,11 +278,11 @@ async function syncWiki(vaultHandle, { interactive }) {
   const syncBtn = document.getElementById('btn-wiki-sync');
   syncBtn.disabled = true;
   try {
-    const [reflections, exportedIds] = await Promise.all([
+    const [reflections, exported] = await Promise.all([
       getAllReflections(),
-      getExportedIds(),
+      getExportedMap(),
     ]);
-    const pending = reflections.filter((e) => !exportedIds.has(e.id));
+    const pending = reflections.filter((e) => isPending(e, exported));
     updateWikiBar(pending.length);
 
     if (pending.length === 0) {

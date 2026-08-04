@@ -18,7 +18,7 @@ module.exports = defineConfig({
     },
     {
       name: 'content',
-      testMatch: 'content.spec.js',
+      testMatch: /content\.spec\.js|panel\.spec\.js/,
       use: extensionContext(),
     },
   ],
